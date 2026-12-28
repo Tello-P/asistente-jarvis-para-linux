@@ -57,6 +57,28 @@ def main():
         except Exception as e:
             di(False, f"micrófono: {e}")
 
+    print("Nube")
+    import threading
+    from .nube import Fallo, Nube, lee_clave
+    if not lee_clave():
+        print("  --    sin clave: se usará solo el modelo local (jarvis clave)")
+    else:
+        class Nada:
+            lista = staticmethod(lambda _: {"hora": ("Dice la hora", {"type": "object", "properties": {}}, False)})
+        n = Nube(cfg["nube"], Nada, None, threading.Event())
+        for m in cfg["nube"]["modelos"]:
+            t = time.time()
+            try:
+                msgs = [{"role": "user", "content": "Usa la herramienta hora y dime qué hora es."}]
+                r = n.pide(m, msgs)
+                if not r.get("tool_calls"):
+                    raise Fallo("no ha usado la herramienta de prueba", 0)
+                msgs += [{"role": "assistant", **r}] + [{"role": "tool", "tool_call_id": c["id"], "content": "10:30"} for c in r["tool_calls"]]
+                n.pide(m, msgs)
+                di(True, f"{m}, con herramientas: {time.time() - t:.1f} s")
+            except Fallo as e:
+                di(False, f"{m}: {e}")
+
     print("Modelo local")
     l = cfg["local"]
     try:

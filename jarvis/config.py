@@ -19,6 +19,14 @@ DEFECTO = {
         "max_frase_s": 20,
         "hablar_max": 400,      # caracteres que lee en alto; el resto, en el panel
     },
+    "nube": {
+        "activa": True,         # sin clave (`jarvis clave`) se usa solo el modelo local
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "modelos": ["gemini-3.8-flash", "gemini-3.6-flash"],    # por orden de preferencia
+        "razonar": "low",       # "" para no enviarlo
+        "vision": True,         # permite enviar capturas
+        "max_pasos": 20,
+    },
     "local": {
         "url": "http://127.0.0.1:11434",
         "modelo": "qwen3:4b-instruct",

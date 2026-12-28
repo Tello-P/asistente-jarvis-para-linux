@@ -19,7 +19,7 @@ def test_comandos_libres(c):
                                "pacman -Syu", "systemctl stop x", "python -c 1", "date -s 10:00", "ls | xargs rm", "env rm x",
                                "git diff --output=x", "git log --ext-diff", "rg --pre=sh x", "ss -K", "ip addr add x", "ip a flush dev x",
                                "nmcli device disconnect wlan0", "xrandr --off", "ls || rm x", "", "lsof '", "cat /proc/1/environ",
-                               "nmcli general hostname x", "ip route del default", "date 01010101", "rg --pre sh x", "find . -ex''ec rm x"])
+                               "nmcli general hostname x", "cat ~/.config/jarvis/clave-nube", "grep -r . /home/x", "rg x", "cat ~/.con*/j*/*", "grep -Rn x", "ip route del default", "date 01010101", "rg --pre sh x", "find . -ex''ec rm x"])
 def test_comandos_con_permiso(c):
     assert P.riesgo_comando(c)
 
@@ -141,3 +141,10 @@ def test_orden_app(tmp_path, monkeypatch):
     f = M.Herramientas.orden_app
     assert f("chromium") == ["/usr/bin/chromium", "--force-renderer-accessibility"]
     assert f("gimp") == ["gtk-launch", "gimp"]
+
+
+def test_privado():
+    from jarvis.nucleo import PRIVADO
+    for t in ("En local, lee esto", "Jarvis, en privado: resume", "modo local abre x"):
+        assert PRIVADO.match(t)
+    assert not PRIVADO.match("busca en local") and not PRIVADO.match("abre el modo local")

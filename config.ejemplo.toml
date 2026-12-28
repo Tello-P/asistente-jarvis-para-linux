@@ -7,6 +7,16 @@
 # silencio_s = 0.9
 # activa = true
 
+[nube]
+# activa = true
+# modelos = ["gemini-3.8-flash", "gemini-3.6-flash"]
+# razonar = "low"          # "medium" o "high" = mejor y más lento
+# vision = true            # false = nunca envía capturas
+# DeepSeek (de pago, barato). Guarda su clave con `jarvis clave`:
+# url = "https://api.deepseek.com"
+# modelos = ["deepseek-flash"]
+# razonar = ""
+
 [local]
 # modelo = "qwen3:4b-instruct"
 # pensar = false

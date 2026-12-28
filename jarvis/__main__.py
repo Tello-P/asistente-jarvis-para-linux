@@ -10,6 +10,7 @@ jarvis estado
 jarvis memoria         lista los recuerdos
 jarvis olvida N        borra el recuerdo N
 jarvis micro           prueba el micro y la palabra clave
+jarvis clave           guarda la clave de la API en la nube (Gemini...)
 jarvis doctor          comprueba todo y mide la velocidad"""
 
 
@@ -38,6 +39,11 @@ def main():
             with db:
                 n = db.execute("DELETE FROM memoria WHERE id=? AND tipo='recuerdo'", (int(a[1]),)).rowcount
             print("Olvidado" if n else "No existe")
+    elif op == "clave":
+        import getpass
+        from .nube import guarda_clave
+        guarda_clave(getpass.getpass("Pega la clave (no se verá; vacío = borrarla): ").strip())
+        print("Guardado. Compruébalo con: jarvis doctor")
     elif op == "micro":
         from .config import cargar
         from .voz import prueba_micro

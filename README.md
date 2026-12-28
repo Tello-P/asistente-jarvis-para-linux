@@ -1,6 +1,6 @@
 # Jarvis
 
-Asistente de voz para EndeavourOS/Arch con i3 (X11). Todo local, salvo cuando pides ayuda a Claude.
+Asistente de voz para EndeavourOS/Arch con i3 (X11). Voz y memoria en local. Piensa con Gemini Flash (nivel gratuito) y, si no hay clave, cuota o internet, con un modelo local.
 
 ## Instalar
 
@@ -8,7 +8,19 @@ Asistente de voz para EndeavourOS/Arch con i3 (X11). Todo local, salvo cuando pi
 ./instalar.sh
 ```
 
-Para Claude (opcional), instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
+## Gemini (gratis)
+
+Crea una clave en <https://aistudio.google.com/apikey> y guárdala:
+
+```bash
+jarvis clave
+```
+
+Queda en `~/.config/jarvis/clave-nube`, solo legible por tu usuario. Sirve cualquier API compatible con OpenAI: mira `[nube]` en `config.ejemplo.toml`.
+
+## Claude (opcional)
+
+Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 
 ## Usar
 
@@ -17,7 +29,8 @@ Para Claude (opcional), instala Claude Code y ejecuta `claude` una vez para entr
 | «hey Jarvis» + orden | escucha y actúa (pronunciación inglesa) |
 | «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | instantáneo, sin modelo |
 | «recuerda que…», «olvida lo de…» | memoria permanente |
-| cualquier otra cosa | modelo local |
+| cualquier otra cosa | Gemini; de reserva, el modelo local |
+| «en local, …» | esa orden no va a la nube ni queda en el historial |
 | «pregunta a Claude…», «usa Claude para…» | lo resuelve Claude con tu cuenta |
 | «sigue con Claude…» | continúa la última conversación con Claude |
 
@@ -35,7 +48,7 @@ Para Claude (opcional), instala Claude Code y ejecuta `claude` una vez para entr
   Intro en mensajería y botones tipo Eliminar/Pagar/Enviar. Sin respuesta en 30 s = no.
 - `sudo` abre una ventana de contraseña que ni Jarvis ni Claude ven.
 - Es una red contra errores, no una jaula: un botón sin texto reconocible puede escaparse. `confirmar = "siempre"` pregunta por todo.
-- Al usar Claude se envía a Anthropic tu petición y lo que Claude lea: texto de ventanas, capturas, salidas de comandos y recuerdos que busque.
+- Al usar Gemini o Claude se envía a Google o Anthropic tu petición, los recuerdos y mensajes recientes relevantes, y lo que lean: texto de ventanas, capturas, salidas de comandos y recuerdos que busque.
 - La memoria está sin cifrar en `~/.local/share/jarvis/memoria.db`, solo legible por tu usuario.
 
 ## Ajustes

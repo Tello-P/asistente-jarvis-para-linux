@@ -79,9 +79,9 @@ class Herramientas:
     def lista(self, claude=False):
         return {k: v for k, v in ESQUEMAS.items() if claude or not v[2]}
 
-    def usar(self, nombre, args, claude=False):
+    def usar(self, nombre, args, claude=False, nube=False):
         """Ejecuta y devuelve (texto, imagen_base64 | None). Los fallos vuelven como texto."""
-        if nombre not in self.lista(claude):
+        if nombre not in self.lista(claude or nube):
             return f"Error: no existe la herramienta {nombre}", None
         with self.lock:
             if self.cancel.is_set():

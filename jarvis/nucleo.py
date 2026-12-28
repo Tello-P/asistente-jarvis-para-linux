@@ -16,12 +16,16 @@ from .escritorio import Escritorio, Overlay
 from .herramientas import Herramientas
 from .local import Local
 from .memoria import Memoria
+from .nube import NoDisponible, Nube, nota
 from .politica import normaliza
 
 
 def es_si(t):
     t = re.sub(r"[^\w\s]", "", normaliza(t)).strip()
     return bool(re.match(r"(si|vale|claro|adelante|hazlo|confirmo|confirmado|ok|okay|de acuerdo|dale)\b", t)) and not re.search(r"\bno\b", t)
+
+
+PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local|en privado)\b[\s,:.]*", re.I)
 
 
 class Nucleo:
@@ -37,6 +41,7 @@ class Nucleo:
         os.chmod(DATOS / "memoria.db", 0o600)
         self.h = Herramientas(self.cfg, self.esc, self.ov, self.mem, self.confirmar, self.cancel)
         self.local = Local(self.cfg["local"], self.h, self.mem, self.ov, self.cancel)
+        self.nube = Nube(self.cfg["nube"], self.h, self.ov, self.cancel)
         self.claude = Claude(self.cfg["claude"], self.ov, self.cancel)
         self.oido = self.voz = self.trans = None
         if self.cfg["voz"]["activa"]:
@@ -51,13 +56,17 @@ class Nucleo:
             self.para()
         self.ov.estado("escuchando", "Te escucho…")
         self.voz.pitido()
-        threading.Thread(target=self.local.precarga, daemon=True).start()
+        self.precarga()
 
     def oye(self, audio):
         if audio is None:
             self.ov.estado("listo", "No he oído nada", ms=2500)
         else:
             self.cola.put(audio)
+
+    def precarga(self):
+        if not self.nube.lista():       # con la nube activa no se gasta RAM en el modelo local
+            threading.Thread(target=self.local.precarga, daemon=True).start()
 
     def escucha(self):
         if not self.oido:
@@ -128,6 +137,10 @@ class Nucleo:
     # ---- cerebro ----
     def procesa(self, texto):
         self.ov.log("oye", texto)
+        m = PRIVADO.match(texto)
+        if m:       # ni sale del PC ni se guarda: el historial sí viaja a la nube
+            texto = texto[m.end():].strip()
+            return (rapidas.intenta(texto, self.h) or self.local.responder(texto)) if texto else "Dime qué hago en local."
         c = self.cfg["claude"]
         m = c["activo"] and re.search(c["frase"], normaliza(texto))
         if m:
@@ -138,10 +151,19 @@ class Nucleo:
         else:
             r = rapidas.intenta(texto, self.h)
             if r is None:
-                r = self.local.responder(texto)
+                r = self.piensa(texto)
         if r:
             self.mem.turno(texto, r)
         return r
+
+    def piensa(self, texto):
+        if not self.nube.lista():
+            return self.local.responder(texto)
+        try:
+            return self.nube.responder(self.local.contexto(texto))
+        except NoDisponible as e:
+            self.ov.log("piensa", f"Nube no disponible ({e}). Sigo con el modelo local, más lento.")
+            return self.local.responder(texto, nota(e.hechos))
 
     def trabaja(self):
         while True:
@@ -232,7 +254,7 @@ class Nucleo:
         srv = Servidor(str(SOCKET), Manejador)
         os.umask(viejo)
         threading.Thread(target=self.trabaja, daemon=True).start()
-        threading.Thread(target=self.local.precarga, daemon=True).start()
+        self.precarga()
         if self.oido:
             self.oido.arranca()
         signal.signal(signal.SIGTERM, lambda *_: (self.para(), SOCKET.unlink(missing_ok=True), os._exit(0)))

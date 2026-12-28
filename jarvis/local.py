@@ -111,8 +111,9 @@ class Local:
         for m in vistas[:-1]:
             m["content"] = m["content"][:200] + "\n[recortado]"
 
-    def responder(self, texto):
+    def responder(self, texto, nota=""):
         msgs = self.contexto(texto)
+        msgs[-1]["content"] += nota
         previas = []
         for _ in range(self.cfg["max_pasos"]):
             self.ov.estado("pensando", "Pensando…")

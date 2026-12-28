@@ -74,6 +74,13 @@ if [ -f "$I3" ] && ! grep -qF "jarvis/i3.conf" "$I3"; then
   else echo "Para hacerlo tú: include $CONF/i3.conf"; fi
 fi
 
+paso "Gemini (opcional, gratis)"
+if [ ! -s "$CONF/clave-nube" ]; then
+  echo "Crea una clave en https://aistudio.google.com/apikey"
+  echo "Con ella, tus órdenes y lo que Jarvis lea en pantalla se envían a Google. Intro = seguir solo en local."
+  "$HOME/.local/bin/jarvis" clave || true
+fi
+
 paso "Comprobación"
 "$HOME/.local/bin/jarvis" doctor || true
 systemctl --user import-environment DISPLAY XAUTHORITY I3SOCK 2>/dev/null || true

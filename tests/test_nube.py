@@ -1,0 +1,122 @@
+import copy
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from jarvis import config, nube
+
+
+class Ov:
+    def __init__(self): self.t = []
+    def log(self, *a): self.t.append(a)
+    def estado(self, *a, **k): pass
+
+
+class H:
+    def __init__(self): self.usos = []
+    def lista(self, _): return {"clic": ("d", {}, False)}
+
+    def usar(self, n, a, nube=False):
+        self.usos.append((n, a))
+        return ("Captura", "QUJD") if n == "captura" else ("Clic hecho", None)
+
+
+@pytest.fixture
+def srv(monkeypatch, tmp_path):
+    monkeypatch.setattr(nube, "CLAVE", tmp_path / "k")
+    nube.guarda_clave("secreta")
+    guion, pedidas = [], []
+
+    class M(BaseHTTPRequestHandler):
+        def do_POST(self):
+            c = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            pedidas.append((c, self.headers["Authorization"]))
+            cod, r = guion.pop(0)
+            if r == "lento":
+                time.sleep(3)
+            self.send_response(cod); self.end_headers()
+            self.wfile.write(json.dumps(r).encode())
+        def log_message(self, *a): pass
+    s = ThreadingHTTPServer(("127.0.0.1", 0), M)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    cfg = {**config.DEFECTO["nube"], "url": f"http://127.0.0.1:{s.server_port}/v1", "modelos": ["a", "b"]}
+    n = nube.Nube(cfg, H(), Ov(), threading.Event())
+    yield n, guion, pedidas
+    s.shutdown()
+
+
+def ok(texto=None, *calls):
+    m = {"role": "assistant", "content": texto}
+    if calls:
+        m["tool_calls"] = [{"id": f"i{k}", "type": "function", "extra_content": {"google": {"thought_signature": "F"}},
+                            "function": {"name": c, "arguments": json.dumps({"motivo": "x", "id": k})}} for k, c in enumerate(calls)]
+    return 200, {"choices": [{"message": m}]}
+
+
+CTX = [{"role": "system", "content": "S"}, {"role": "user", "content": "haz algo"}]
+CUOTA = (429, [{"error": {"code": 429, "message": "Quota exceeded: GenerateRequestsPerDayPerProject"}}])
+
+
+def test_herramientas_firma_e_imagen(srv):
+    n, guion, ped = srv
+    guion += [ok(None, "clic", "captura"), ok("Hecho.")]
+    ctx = copy.deepcopy(CTX)
+    assert n.responder(ctx) == "Hecho." and ctx == CTX
+    assert ped[0][1] == "Bearer secreta" and ped[0][0]["reasoning_effort"] == "low"
+    m = ped[1][0]["messages"]
+    assert m[2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "F"
+    assert [x["role"] for x in m[2:]] == ["assistant", "tool", "tool", "user"] and m[3]["tool_call_id"] == "i0"
+    assert m[5]["content"][1]["image_url"]["url"].endswith("QUJD")
+
+
+def test_cuota_pasa_al_siguiente_sin_repetir(srv):
+    n, guion, ped = srv
+    guion += [ok(None, "clic"), CUOTA, ok("Listo.")]
+    assert n.responder(CTX) == "Listo."
+    assert [p[0]["model"] for p in ped] == ["a", "a", "b"] and len(n.h.usos) == 1
+    assert "YA están hechos" in ped[2][0]["messages"][-1]["content"]
+    guion += [ok("Otra.")]
+    n.responder(CTX)
+    assert ped[-1][0]["model"] == "b"         # «a» sigue en pausa
+
+
+def test_todo_agotado(srv):
+    n, guion, _ = srv
+    guion += [ok(None, "clic"), CUOTA, CUOTA]
+    with pytest.raises(nube.NoDisponible) as e:
+        n.responder(CTX)
+    assert len(e.value.hechos) == 1 and "diaria" in str(e.value)
+
+
+def test_clave_mala_no_prueba_mas(srv):
+    n, guion, ped = srv
+    guion += [(400, [{"error": {"message": "API key not valid."}}])]
+    with pytest.raises(nube.NoDisponible):
+        n.responder(CTX)
+    assert len(ped) == 1 and "secreta" not in str(n.ov.t)
+
+
+def test_sin_red(srv):
+    n, _, _ = srv
+    n.cfg["url"] = "http://127.0.0.1:9/v1"
+    with pytest.raises(nube.NoDisponible, match="sin conexión"):
+        n.responder(CTX)
+
+
+def test_parada(srv):
+    n, guion, _ = srv
+    guion += [(200, "lento")]
+    threading.Timer(0.3, n.cancel.set).start()
+    t = time.time()
+    with pytest.raises(config.Cancelado):
+        n.responder(CTX)
+    assert time.time() - t < 0.8
+
+
+def test_clave_privada(srv):
+    assert nube.CLAVE.stat().st_mode & 0o777 == 0o600
+    nube.guarda_clave("")
+    assert not nube.lee_clave() and not srv[0].lista()

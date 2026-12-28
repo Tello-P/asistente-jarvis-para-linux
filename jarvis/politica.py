@@ -32,7 +32,7 @@ ARG_PELIGROSO = re.compile(
     r"|--off|--output=.*|disconnect|connect|delete|modify|set|down|up|add|del|flush|change|replace)$")
 SECRETO = re.compile(
     r"\.ssh|\.gnupg|shadow|\.env\b|credential|password|passwd|contrase|token|secret|\.pem\b|id_rsa|id_ed25519"
-    r"|\.netrc|logins\.json|key4\.db|cookies|keyring|\.claude|/environ\b|history", re.I)
+    r"|\.netrc|logins\.json|key4\.db|cookies|keyring|\.claude|/environ\b|history|clave|\.config/jarvis", re.I)
 
 
 def riesgo_comando(cmd):
@@ -51,6 +51,10 @@ def riesgo_comando(cmd):
         prog, args = palabras[0], palabras[1:]
         if any(ARG_PELIGROSO.match(a) for a in args):
             return "puede modificar cosas"
+        if prog in ("rg", "lsof") or prog == "grep" and any(re.match(r"-\w*[rR]|--(deref|rec)|-d", a) for a in args):
+            return "lee muchos archivos a la vez"
+        if any(re.search(r"[*?\[]", a) and re.search(r"(^|/)\.", a) for a in args) and prog != "find":
+            return "lee archivos ocultos"
         if prog in LECTURA:
             if prog == "date" and any(not a.startswith("+") for a in args):
                 return "cambia la hora"
