@@ -1,0 +1,66 @@
+"""Configuración: valores por defecto + ~/.config/jarvis/config.toml."""
+import os
+import tomllib
+from pathlib import Path
+
+CASA = Path.home()
+CONFIG = Path(os.environ.get("JARVIS_CONFIG", CASA / ".config/jarvis/config.toml"))
+DATOS = Path(os.environ.get("JARVIS_DATOS", CASA / ".local/share/jarvis"))
+SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "jarvis.sock"
+
+DEFECTO = {
+    "voz": {
+        "activa": True,
+        "palabra_clave": "hey_jarvis_v0.1",
+        "umbral": 0.35,         # más alto = menos falsos despertares
+        "whisper": "small",     # tiny / base / small / medium
+        "piper": "es_ES-davefx-medium",
+        "silencio_s": 0.9,      # pausa que da la frase por terminada
+        "max_frase_s": 20,
+        "hablar_max": 400,      # caracteres que lee en alto; el resto, en el panel
+    },
+    "local": {
+        "url": "http://127.0.0.1:11434",
+        "modelo": "qwen3:4b-instruct",
+        "embeddings": "embeddinggemma",
+        "contexto": 8192,
+        "pensar": False,        # True = razona más, mucho más lento
+        "max_pasos": 12,
+        "mantener": "4h",       # tiempo que el modelo sigue en RAM sin usarse
+    },
+    "claude": {
+        "activo": True,
+        "frase": r"\b(?:pregunt\w*|usa|sigue|continua|consulta\w*|llama|pide\w*)\s+(?:a\s+|con\s+)?(?:claude|claud|clod|cloud|clau)\b",
+        "modelo": "",           # vacío = el de tu cuenta; o "sonnet", "opus"...
+        "usar_api_key": False,  # False = ignora ANTHROPIC_API_KEY y usa tu suscripción
+        "max_minutos": 15,
+    },
+    "seguridad": {
+        "confirmar": "riesgo",  # "riesgo" o "siempre"
+        "espera_s": 30,         # sin respuesta = no
+    },
+    "pantalla": {
+        "velocidad": 1600,      # píxeles/segundo del cursor
+        "ocr": "spa+eng",
+        "panel": "abajo-derecha",  # abajo-izquierda, arriba-derecha, arriba-izquierda
+    },
+}
+
+
+def cargar(ruta=None):
+    cfg = {k: dict(v) for k, v in DEFECTO.items()}
+    ruta = Path(ruta or CONFIG)
+    if ruta.exists():
+        for seccion, valores in tomllib.loads(ruta.read_text()).items():
+            if seccion not in cfg:
+                raise SystemExit(f"{ruta}: sección desconocida [{seccion}]")
+            for clave, valor in valores.items():
+                if clave not in cfg[seccion]:
+                    raise SystemExit(f"{ruta}: opción desconocida {seccion}.{clave}")
+                cfg[seccion][clave] = valor
+    DATOS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return cfg
+
+
+class Cancelado(Exception):
+    """El usuario ha parado la tarea."""

@@ -1,0 +1,358 @@
+"""Herramientas que usan el modelo local y Claude. Todas pasan por la política
+de confirmación y se ven en pantalla."""
+import base64
+import difflib
+import io
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import politica
+from .config import Cancelado
+
+APPS = [Path.home() / ".local/share/applications", Path("/usr/local/share/applications"),
+        Path("/usr/share/applications"), Path("/var/lib/flatpak/exports/share/applications"),
+        Path.home() / ".local/share/flatpak/exports/share/applications"]
+BIN = Path(__file__).parent / "bin"
+# Hace que las apps abiertas por Jarvis expongan sus botones y textos.
+ENV_APPS = {"GNOME_ACCESSIBILITY": "1", "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1", "ACCESSIBILITY_ENABLED": "1"}
+
+
+def _p(**props):
+    req = [k for k, v in props.items() if not v.pop("opcional", False)]
+    return {"type": "object", "properties": props, "required": req}
+
+
+def _s(d, **k):
+    return {"type": "string", "description": d, **k}
+
+
+def _n(d, **k):
+    return {"type": "integer", "description": d, **k}
+
+
+MOTIVO = _s("qué haces y por qué, en pocas palabras")
+BOTON = _s("botón", enum=["izquierdo", "derecho", "medio"], opcional=True)
+
+
+def _esquemas():
+    """nombre -> (descripción, parámetros, solo_claude)"""
+    m = lambda **k: _p(motivo=dict(MOTIVO), **{a: dict(b) for a, b in k.items()})
+    return {
+        "ver_pantalla": ("Lee la ventana activa: lista numerada de botones, campos y textos. Úsala antes de clic y para comprobar el resultado.", m(), False),
+        "captura": ("Imagen del monitor activo. Úsala si ver_pantalla no basta. Sus coordenadas valen para clic_en y arrastrar.", m(), True),
+        "clic": ("Clic en un elemento de la última ver_pantalla.", m(id=_n("número del elemento"), boton=BOTON, doble={"type": "boolean", "opcional": True}), False),
+        "clic_en": ("Clic en coordenadas de la última captura.", m(x=_n("x"), y=_n("y"), etiqueta=_s("texto o función de lo que pulsas"), boton=BOTON, doble={"type": "boolean", "opcional": True}), True),
+        "arrastrar": ("Arrastra entre dos puntos de la última captura.", m(x1=_n("x"), y1=_n("y"), x2=_n("x"), y2=_n("y")), True),
+        "escribir": ("Escribe texto. Con id, en ese campo de ver_pantalla y sustituyendo lo que haya; sin id, donde esté el foco.", m(texto=_s("texto"), id=_n("número del campo", opcional=True)), False),
+        "tecla": ("Pulsa una tecla o combinación: Return, Escape, Tab, ctrl+l, ctrl+s.", m(combo=_s("combinación")), False),
+        "scroll": ("Desplaza la ventana.", m(direccion=_s("dirección", enum=["arriba", "abajo", "izquierda", "derecha"]), cantidad=_n("pasos, normal 5", opcional=True)), False),
+        "abrir": ("Abre una aplicación por su nombre o una URL http(s).", m(nombre=_s("aplicación o URL")), False),
+        "ventanas": ("Lista las ventanas abiertas y su escritorio.", m(), False),
+        "i3": ("Orden de i3: 'workspace 2', '[class=\"firefox\"] focus', 'fullscreen toggle'.", m(orden=_s("orden")), False),
+        "comando": ("Ejecuta un comando de bash y devuelve su salida. Lo mejor para archivos, sistema e información.", m(cmd=_s("comando")), False),
+        "recordar": ("Guarda un dato del usuario para siempre.", m(texto=_s("dato, como frase completa")), False),
+        "olvidar": ("Borra un recuerdo guardado.", m(consulta=_s("sobre qué es el recuerdo")), False),
+        "buscar_memoria": ("Busca en recuerdos y conversaciones pasadas.", m(consulta=_s("qué buscar")), False),
+    }
+
+
+ESQUEMAS = _esquemas()
+VISUALES = {"clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "i3"}
+
+
+class Herramientas:
+    def __init__(self, cfg, esc, ov, mem, confirmar, cancel):
+        self.cfg, self.esc, self.ov, self.mem = cfg, esc, ov, mem
+        self.confirmar, self.cancel = confirmar, cancel
+        self.lock = threading.Lock()
+        self.els, self.ventana_els = [], None
+        self.cap = None                 # (ox, oy, escala) de la última captura
+        self.proc = None
+
+    def lista(self, claude=False):
+        return {k: v for k, v in ESQUEMAS.items() if claude or not v[2]}
+
+    def usar(self, nombre, args, claude=False):
+        """Ejecuta y devuelve (texto, imagen_base64 | None). Los fallos vuelven como texto."""
+        if nombre not in self.lista(claude):
+            return f"Error: no existe la herramienta {nombre}", None
+        with self.lock:
+            if self.cancel.is_set():
+                raise Cancelado()
+            args = dict(args or {})
+            motivo = str(args.pop("motivo", "") or "")
+            if motivo:
+                self.ov.log("piensa", motivo)
+            self.ov.estado("claude" if claude else "actuando", ("Claude: " if claude else "") + nombre.replace("_", " "))
+            try:
+                r = getattr(self, "_" + nombre)(**args)
+            except Cancelado:
+                raise
+            except TypeError as e:
+                r = f"Error: argumentos incorrectos ({e})"
+            except Exception as e:
+                r = f"Error: {e}"
+            if nombre in VISUALES:
+                time.sleep(0.4)
+            if isinstance(r, str) and r.startswith("Error"):
+                self.ov.log("error", r[:200])
+            return r if isinstance(r, tuple) else (r, None)
+
+    def _permiso(self, motivo, detalle):
+        """True si se puede seguir."""
+        if not motivo and self.cfg["seguridad"]["confirmar"] == "siempre":
+            motivo = "modo confirmar siempre"
+        return not motivo or self.confirmar(motivo, detalle)
+
+    NO = "El usuario NO lo ha autorizado. No lo intentes de otra forma; pregúntale."
+
+    # ---- ver ----
+    def _ver_pantalla(self):
+        self.ov.log("hace", "Leo la ventana activa")
+        v, self.els = self.esc.elementos()
+        self.els = self.els[:80]
+        self.ventana_els = v and v["id"]
+        cab = f"Ventana: «{v['titulo'][:80]}» ({v['clase'].split(' ')[-1]})" if v else "Sin ventana activa"
+        lineas = []
+        for i, e in enumerate(self.els, 1):
+            lineas.append(f"{i} {e['tipo']} «{e['nombre'][:80]}»" + (f" = «{e['valor'][:60]}»" if e["valor"] else "")
+                          + (" [foco]" if e["foco"] else ""))
+        return cab + "\n" + ("\n".join(lineas) or "(nada legible)")
+
+    def _captura(self):
+        self.ov.log("hace", "Hago una captura")
+        img, (ox, oy) = self.esc.captura(self.esc.monitor())
+        f = max(1, img.width / 1280)
+        self.cap = (ox, oy, f)
+        img = img.resize((round(img.width / f), round(img.height / f)))
+        b = io.BytesIO()
+        img.save(b, "JPEG", quality=82)
+        return f"Captura de {img.width}x{img.height}", base64.b64encode(b.getvalue()).decode()
+
+    # ---- ratón ----
+    def _clic(self, id, boton="izquierdo", doble=False):
+        id = int(id)
+        if not 1 <= id <= len(self.els):
+            return "Error: ese número no existe; usa ver_pantalla primero"
+        act = self.esc.activa()
+        if (act and act["id"]) != self.ventana_els:
+            return "Error: la ventana activa ha cambiado; usa ver_pantalla otra vez"
+        e = self.els[id - 1]
+        nombre = e["nombre"] or e["valor"] or e["tipo"]
+        self.ov("marca", rect=e["rect"], texto=nombre)
+        if not self._permiso(politica.riesgo_clic(nombre), f"Clic en «{nombre}»"):
+            return self.NO
+        self.ov("marca", rect=e["rect"], texto=nombre)
+        self.ov.log("hace", f"Clic en «{nombre}»")
+        x, y, w, h = e["rect"]
+        self.esc.clic(x + w / 2, y + h / 2, boton, doble)
+        return f"Clic hecho en «{nombre}»"
+
+    def _punto(self, x, y):
+        if not self.cap:
+            raise ValueError("usa captura primero")
+        ox, oy, f = self.cap
+        return int(ox + int(x) * f), int(oy + int(y) * f)
+
+    def _clic_en(self, x, y, etiqueta="", boton="izquierdo", doble=False):
+        px, py = self._punto(x, y)
+        # Además de lo que diga el modelo, se mira lo que hay escrito ahí.
+        real = " ".join(e["nombre"] for e in self.els
+                        if e["rect"][0] <= px <= e["rect"][0] + e["rect"][2] and e["rect"][1] <= py <= e["rect"][1] + e["rect"][3])
+        self.ov("marca", rect=[px - 22, py - 22, 44, 44], texto=etiqueta)
+        riesgo = politica.riesgo_clic(etiqueta) or politica.riesgo_clic(real)
+        if not self._permiso(riesgo, f"Clic en «{etiqueta or real}»"):
+            return self.NO
+        self.ov.log("hace", f"Clic en «{etiqueta}»")
+        self.esc.clic(px, py, boton, doble)
+        return "Clic hecho"
+
+    def _arrastrar(self, x1, y1, x2, y2):
+        a, b = self._punto(x1, y1), self._punto(x2, y2)
+        if not self._permiso(None, "Arrastrar"):
+            return self.NO
+        self.ov.log("hace", "Arrastro")
+        self.esc.arrastrar(*a, *b)
+        return "Arrastrado"
+
+    def _scroll(self, direccion, cantidad=5):
+        self.ov.log("hace", f"Scroll {direccion}")
+        self.esc.scroll(direccion, cantidad)
+        return "Hecho"
+
+    # ---- teclado ----
+    def _teclado(self, detalle, **k):
+        v = self.esc.activa()
+        if not self._permiso(politica.riesgo_teclado(v and v["clase"], v and v["titulo"], **k), detalle):
+            return False
+        # La confirmación tarda: el foco puede ser otro.
+        d = self.esc.activa()
+        if (v and v["id"]) != (d and d["id"]):
+            raise ValueError("ha cambiado la ventana activa; no he escrito nada")
+        return True
+
+    def _escribir(self, texto, id=None):
+        if id is not None:
+            r = self._clic(id)
+            if not r.startswith("Clic hecho"):
+                return r
+            time.sleep(0.15)
+            if self.els[int(id) - 1]["tipo"] in ("campo", "contraseña"):
+                self.esc.tecla("ctrl+a")
+        if not self._teclado(f"Escribir «{texto[:300]}»", texto=texto):
+            return self.NO
+        self.ov.log("hace", f"Escribo «{texto[:200]}»")
+        self.esc.escribir(texto)
+        time.sleep(0.2)
+        v = self.esc.activa()
+        campos = [e for e in (self.esc._accesible(v) if v else []) if e["tipo"] == "campo"]
+        inicio = texto.strip().split("\n")[0][:40]
+        if campos and not any(inicio in e["valor"] for e in campos):
+            return "Aviso: he tecleado, pero el texto no aparece en ningún campo. Usa ver_pantalla y escribir con id."
+        return "Escrito"
+
+    def _tecla(self, combo):
+        if not self._teclado(f"Pulsar {combo}", tecla=combo):
+            return self.NO
+        self.ov.log("hace", f"Pulso {combo}")
+        self.esc.tecla(combo)
+        return "Pulsado"
+
+    # ---- sistema ----
+    def apps(self):
+        res = {}
+        for d in APPS:
+            for f in d.glob("*.desktop") if d.is_dir() else ():
+                if f.stem in res:
+                    continue
+                try:
+                    t = f.read_text(errors="replace").split("\n[Desktop Action")[0]
+                except OSError:
+                    continue
+                if re.search(r"^(NoDisplay|Hidden)=true", t, re.M):
+                    continue
+                res[f.stem] = [politica.normaliza(x) for x in
+                               re.findall(r"^(?:Name|Name\[es\]|GenericName\[es\]|GenericName)=(.+)$", t, re.M)]
+        return res
+
+    def busca_app(self, nombre):
+        """(id del .desktop, parecido 0-1)."""
+        n = politica.normaliza(nombre).strip(" .")
+        mejor = (None, 0.0)
+        for ident, nombres in self.apps().items():
+            for c in nombres + [ident.lower().split(".")[-1]]:
+                p = 1.0 if c == n else 0.92 if re.search(rf"\b{re.escape(n)}\b", c) else difflib.SequenceMatcher(None, n, c).ratio()
+                if p > mejor[1]:
+                    mejor = (ident, p)
+        return mejor
+
+    def _lanza(self, args):
+        subprocess.Popen(args, env={**os.environ, **ENV_APPS}, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _abrir(self, nombre):
+        if re.match(r"https?://\S+$", nombre):
+            args, que = ["xdg-open", nombre], nombre
+        else:
+            ident, p = self.busca_app(nombre)
+            if p < 0.72:
+                return f"Error: no encuentro la aplicación «{nombre}»"
+            args, que = ["gtk-launch", ident], ident
+        if not self._permiso(None, f"Abrir {que}"):
+            return self.NO
+        antes = self.esc.activa()
+        self.ov.log("hace", f"Abro {que}")
+        self._lanza(args)
+        for _ in range(24):         # espera a que aparezca la ventana
+            if self.cancel.wait(0.25):
+                raise Cancelado()
+            a = self.esc.activa()
+            if a and a["titulo"] and a["id"] != (antes and antes["id"]):
+                return f"Abierto {que}. Ventana activa: «{a['titulo'][:80]}»"
+        return f"Lanzado {que}; aún no veo su ventana"
+
+    def _i3msg(self, *a):
+        r = subprocess.run(["i3-msg", *a], capture_output=True, text=True, timeout=5)
+        return (r.stdout + r.stderr).strip()
+
+    def _ventanas(self):
+        import json
+        res = []
+
+        def baja(n, ws):
+            if n.get("type") == "workspace":
+                ws = n["name"]
+            if n.get("window") and ws and ws != "__i3_scratch":
+                p = n.get("window_properties", {})
+                res.append(f"escritorio {ws}: [{p.get('class', '')}] «{(n.get('name') or '')[:80]}»" + (" (activa)" if n.get("focused") else ""))
+            for h in n.get("nodes", []) + n.get("floating_nodes", []):
+                baja(h, ws)
+        baja(json.loads(self._i3msg("-t", "get_tree")), "")
+        return "\n".join(res) or "No hay ventanas"
+
+    def _i3(self, orden):
+        if not self._permiso(politica.riesgo_i3(orden), f"i3: {orden}"):
+            return self.NO
+        self.ov.log("hace", f"i3: {orden}")
+        r = self._i3msg("--", orden)
+        return "Error: " + r[:300] if '"success":false' in r or "ERROR" in r else "Hecho"
+
+    def _comando(self, cmd):
+        if not self._permiso(politica.riesgo_comando(cmd), cmd):
+            return self.NO
+        self.ov.log("hace", f"$ {cmd[:300]}")
+        env = {**os.environ, "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat"}
+        self.proc = p = subprocess.Popen(["bash", "-c", cmd], cwd=Path.home(), env=env, start_new_session=True,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            fin = time.time() + 180
+            while True:
+                try:
+                    sal = p.communicate(timeout=0.2)[0]
+                    break
+                except subprocess.TimeoutExpired:
+                    if self.cancel.is_set() or time.time() > fin:
+                        self.mata()
+                        if self.cancel.is_set():
+                            raise Cancelado()
+                        return "Error: más de 3 minutos; detenido"
+        finally:
+            self.proc = None
+        t = sal.decode(errors="replace").strip()
+        if len(t) > 4000:
+            t = t[:2500] + "\n[...]\n" + t[-1400:]
+        return f"(código {p.returncode})\n{t}" if p.returncode else t or "Hecho, sin salida"
+
+    def mata(self):
+        p = self.proc
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    # ---- memoria ----
+    def _recordar(self, texto):
+        self.mem.guardar(texto)
+        self.ov.log("hace", f"Recuerdo: {texto[:200]}")
+        return "Guardado"
+
+    def _olvidar(self, consulta):
+        r = self.mem.buscar(consulta, 1, tipo="recuerdo")
+        if not r:
+            return "No hay ningún recuerdo sobre eso; no se ha borrado nada"
+        if not self.confirmar("borra un recuerdo", f"Olvidar: «{r[0][3]}»"):
+            return "No borrado: el usuario no lo ha confirmado"
+        self.mem.olvidar(r[0][0])
+        self.ov.log("hace", f"Olvido: {r[0][3][:200]}")
+        return f"Olvidado: «{r[0][3]}»"
+
+    def _buscar_memoria(self, consulta):
+        self.ov.log("hace", f"Busco en mi memoria: {consulta[:100]}")
+        r = self.mem.buscar(consulta, 8)
+        return "\n".join(f"- [{time.strftime('%d/%m/%Y', time.localtime(f[4]))}, {f[2] or 'recuerdo'}] {f[3][:300]}" for f in r) or "Nada"

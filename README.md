@@ -1,1 +1,52 @@
-# asistente-jarvis-para-linux
+# Jarvis
+
+Asistente de voz para EndeavourOS/Arch con i3 (X11). Todo local, salvo cuando pides ayuda a Claude.
+
+## Instalar
+
+```bash
+./instalar.sh
+```
+
+Para Claude (opcional), instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
+
+## Usar
+
+| Di | Qué pasa |
+|---|---|
+| «hey Jarvis» + orden | escucha y actúa (pronunciación inglesa) |
+| «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | instantáneo, sin modelo |
+| «recuerda que…», «olvida lo de…» | memoria permanente |
+| cualquier otra cosa | modelo local |
+| «pregunta a Claude…», «usa Claude para…» | lo resuelve Claude con tu cuenta |
+| «sigue con Claude…» | continúa la última conversación con Claude |
+
+| Atajo | |
+|---|---|
+| `$mod+F12` | **parada de emergencia** (también: mover el ratón con fuerza mientras lo mueve él) |
+| `$mod+F11` | escuchar sin palabra clave |
+| `$mod+F10` / `$mod+F9` | sí / no a una confirmación |
+
+`jarvis` sin argumentos lista las órdenes de terminal. Si algo falla: `jarvis doctor`, `jarvis micro` y `journalctl --user -u jarvis -f`.
+
+## Seguridad
+
+- Actúa con tu usuario. Pide confirmación para comandos que no sean de simple lectura, cerrar ventanas, escribir en terminales,
+  Intro en mensajería y botones tipo Eliminar/Pagar/Enviar. Sin respuesta en 30 s = no.
+- `sudo` abre una ventana de contraseña que ni Jarvis ni Claude ven.
+- Es una red contra errores, no una jaula: un botón sin texto reconocible puede escaparse. `confirmar = "siempre"` pregunta por todo.
+- Al usar Claude se envía a Anthropic tu petición y lo que Claude lea: texto de ventanas, capturas, salidas de comandos y recuerdos que busque.
+- La memoria está sin cifrar en `~/.local/share/jarvis/memoria.db`, solo legible por tu usuario.
+
+## Ajustes
+
+`~/.config/jarvis/config.toml`, y después `systemctl --user restart jarvis`.
+
+- No te oye: baja `umbral` (0.2). Se activa solo: súbelo (0.6).
+- Firefox/Chrome ya abiertos se leen por OCR; abiertos por Jarvis, normalmente también por sus controles.
+
+## Pruebas
+
+```bash
+PYTHONPATH=. python -m pytest tests
+```

@@ -1,0 +1,258 @@
+"""Ojos y manos: ventanas, capturas, OCR, ratón y teclado en X11."""
+import io
+import json
+import math
+import os
+import select
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import mss
+from PIL import Image
+from Xlib import X, display
+from Xlib.ext import xtest
+
+from .config import Cancelado
+
+AQUI = Path(__file__).parent
+PY_SISTEMA = os.environ.get("JARVIS_PY_SISTEMA", "/usr/bin/python3")
+
+
+class Overlay:
+    def __init__(self, esquina):
+        self.esquina, self.p, self.lock = esquina, None, threading.Lock()
+        self._arranca()
+
+    def _arranca(self):
+        self.p = subprocess.Popen([PY_SISTEMA, str(AQUI / "overlay.py"), self.esquina],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def __call__(self, op, espera=False, **datos):
+        with self.lock:
+            for _ in range(2):
+                try:
+                    self.p.stdin.write(json.dumps({"op": op, **datos}).encode() + b"\n")
+                    self.p.stdin.flush()
+                    if espera and select.select([self.p.stdout], [], [], 2)[0]:
+                        self.p.stdout.readline()
+                    return
+                except (BrokenPipeError, OSError):
+                    self._arranca()
+
+    def estado(self, estado, texto, **k):
+        self("estado", estado=estado, texto=texto, **k)
+
+    def log(self, tipo, texto):
+        print(f"[{tipo}] {texto}", file=sys.stderr, flush=True)
+        self("log", tipo=tipo, texto=texto)
+
+
+class Escritorio:
+    def __init__(self, cfg, overlay, cancel):
+        self.cfg, self.ov, self.cancel = cfg, overlay, cancel
+        self.d = display.Display()
+        self.raiz = self.d.screen().root
+        self.acc = None
+
+    # ---- ventanas ----
+    def _prop(self, w, nombre):
+        p = w.get_full_property(self.d.intern_atom(nombre), X.AnyPropertyType)
+        return p.value if p else None
+
+    def activa(self):
+        """{'id','clase','titulo','pid','rect'} de la ventana con foco, o None."""
+        try:
+            v = self._prop(self.raiz, "_NET_ACTIVE_WINDOW")
+            if v is None or not len(v) or not v[0]:
+                return None
+            w = self.d.create_resource_object("window", int(v[0]))
+            g = w.get_geometry()
+            pos = self.raiz.translate_coords(w, 0, 0)
+            tit = self._prop(w, "_NET_WM_NAME") or w.get_wm_name() or b""
+            pid = self._prop(w, "_NET_WM_PID")
+            return {"id": int(v[0]), "clase": " ".join(w.get_wm_class() or ()),
+                    "titulo": tit.decode(errors="replace") if isinstance(tit, bytes) else str(tit),
+                    "pid": int(pid[0]) if pid is not None and len(pid) else 0,
+                    "rect": [pos.x, pos.y, g.width, g.height]}
+        except Exception:
+            return None
+
+    def monitores(self):
+        with mss.mss() as s:
+            return [(m["left"], m["top"], m["width"], m["height"]) for m in s.monitors[1:]]
+
+    def monitor(self):
+        """Monitor de la ventana activa (o del ratón)."""
+        a = self.activa()
+        x, y = (a["rect"][0] + a["rect"][2] // 2, a["rect"][1] + a["rect"][3] // 2) if a else self.raton()
+        ms = self.monitores()
+        return next((m for m in ms if m[0] <= x < m[0] + m[2] and m[1] <= y < m[1] + m[3]), ms[0])
+
+    # ---- ver ----
+    def captura(self, rect):
+        g = self.raiz.get_geometry()
+        x, y = max(0, rect[0]), max(0, rect[1])
+        w, h = min(rect[0] + rect[2], g.width) - x, min(rect[1] + rect[3], g.height) - y
+        if w < 1 or h < 1:
+            raise ValueError("zona fuera de la pantalla")
+        self.ov("ocultar", espera=True)
+        time.sleep(0.12)            # deja que las ventanas de debajo se repinten
+        try:
+            with mss.mss() as s:
+                t = s.grab({"left": x, "top": y, "width": w, "height": h})
+            return Image.frombytes("RGB", t.size, t.bgra, "raw", "BGRX"), (x, y)
+        finally:
+            self.ov("mostrar", espera=True)
+
+    def ocr(self, rect):
+        img, (ox, oy) = self.captura(rect)
+        f = 2 if img.width <= 2000 else 1
+        gris = img.convert("L").resize((img.width * f, img.height * f), Image.LANCZOS)
+        b = io.BytesIO()
+        gris.save(b, "PNG", compress_level=1)
+        r = subprocess.run(["tesseract", "-", "-", "-l", self.cfg["ocr"], "--psm", "11", "tsv"],
+                           input=b.getvalue(), capture_output=True, timeout=60)
+        if r.returncode:
+            raise RuntimeError("OCR: " + r.stderr.decode()[-200:])
+        lineas = {}
+        for fila in r.stdout.decode().splitlines()[1:]:
+            c = fila.split("\t")
+            if len(c) < 12 or not c[11].strip() or float(c[10]) < 40:
+                continue
+            x, y, w, h = (int(int(v) / f) for v in c[6:10])
+            lineas.setdefault(tuple(c[1:5]), []).append([x + ox, y + oy, w, h, c[11].strip()])
+        res = []
+        for ps in lineas.values():
+            grupo = []
+            for p in ps:            # separa columnas que tesseract junta en una línea
+                if grupo and p[0] - (grupo[-1][0] + grupo[-1][2]) > 2 * max(p[3], 8):
+                    res.append(grupo)
+                    grupo = []
+                grupo.append(p)
+            res.append(grupo)
+        out = []
+        for g in res:
+            t = " ".join(p[4] for p in g)
+            if sum(ch.isalnum() for ch in t) < 2:
+                continue
+            x, y = min(p[0] for p in g), min(p[1] for p in g)
+            out.append({"tipo": "texto", "nombre": t[:160], "valor": "", "foco": False, "rect": [
+                x, y, max(p[0] + p[2] for p in g) - x, max(p[1] + p[3] for p in g) - y]})
+        return sorted(out, key=lambda e: (e["rect"][1] // 12, e["rect"][0]))
+
+    def _accesible(self, v):
+        for _ in range(2):
+            try:
+                if not self.acc or self.acc.poll() is not None:
+                    self.acc = subprocess.Popen([PY_SISTEMA, str(AQUI / "accesible.py")],
+                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                self.acc.stdin.write(json.dumps({"pid": v["pid"], "titulo": v["titulo"]}).encode() + b"\n")
+                self.acc.stdin.flush()
+                if select.select([self.acc.stdout], [], [], 6)[0]:
+                    return json.loads(self.acc.stdout.readline() or b"[]")
+                self.acc.kill()
+            except (OSError, ValueError):
+                pass
+            self.acc = None
+        return []
+
+    def elementos(self):
+        """(ventana, lista de elementos). AT-SPI y, si da poco, también OCR."""
+        v = self.activa()
+        rect = v["rect"] if v else self.monitor()
+        x, y, w, h = rect
+        els = [e for e in (self._accesible(v) if v else [])
+               if x <= e["rect"][0] + e["rect"][2] / 2 <= x + w and y <= e["rect"][1] + e["rect"][3] / 2 <= y + h]
+        if len(els) < 8:
+            for o in self.ocr(rect):
+                cx, cy = o["rect"][0] + o["rect"][2] / 2, o["rect"][1] + o["rect"][3] / 2
+                if not any(e["rect"][0] <= cx <= e["rect"][0] + e["rect"][2] and
+                           e["rect"][1] <= cy <= e["rect"][1] + e["rect"][3] for e in els):
+                    els.append(o)
+        return v, els
+
+    # ---- manos ----
+    def _sigue(self):
+        if self.cancel.is_set():
+            raise Cancelado()
+
+    def raton(self):
+        p = self.raiz.query_pointer()
+        return p.root_x, p.root_y
+
+    def mover(self, x, y):
+        g = self.raiz.get_geometry()
+        x, y = min(max(int(x), 0), g.width - 1), min(max(int(y), 0), g.height - 1)
+        x0, y0 = self.raton()
+        dist = math.hypot(x - x0, y - y0)
+        if dist < 2:
+            return
+        dur = min(max(dist / self.cfg["velocidad"], 0.18), 1.2)
+        t0 = time.monotonic()
+        previo = (x0, y0)
+        while True:
+            self._sigue()
+            # Si el usuario agarra el ratón, manda él.
+            real = self.raton()
+            if math.hypot(real[0] - previo[0], real[1] - previo[1]) > 60:
+                self.cancel.set()
+                raise Cancelado()
+            t = min((time.monotonic() - t0) / dur, 1)
+            s = t * t * (3 - 2 * t)
+            previo = (round(x0 + (x - x0) * s), round(y0 + (y - y0) * s))
+            xtest.fake_input(self.d, X.MotionNotify, x=previo[0], y=previo[1])
+            self.d.sync()
+            if t >= 1:
+                return
+            time.sleep(0.012)
+
+    def _boton(self, n, veces=1):
+        for _ in range(veces):
+            xtest.fake_input(self.d, X.ButtonPress, n)
+            self.d.sync()
+            time.sleep(0.03)
+            xtest.fake_input(self.d, X.ButtonRelease, n)
+            self.d.sync()
+            time.sleep(0.05)
+
+    def clic(self, x, y, boton="izquierdo", doble=False):
+        self.mover(x, y)
+        time.sleep(0.12)
+        self._sigue()
+        self.ov("clic")
+        self._boton({"izquierdo": 1, "medio": 2, "derecho": 3}[boton], 2 if doble else 1)
+
+    def arrastrar(self, x1, y1, x2, y2):
+        self.mover(x1, y1)
+        xtest.fake_input(self.d, X.ButtonPress, 1)
+        self.d.sync()
+        try:
+            time.sleep(0.1)
+            self.mover(x2, y2)
+            time.sleep(0.1)
+        finally:
+            xtest.fake_input(self.d, X.ButtonRelease, 1)
+            self.d.sync()
+
+    def scroll(self, direccion, n=5):
+        for _ in range(min(int(n), 40)):
+            self._sigue()
+            self._boton({"arriba": 4, "abajo": 5, "izquierda": 6, "derecha": 7}[direccion])
+
+    def escribir(self, texto):
+        for i in range(0, len(texto), 25):      # por trozos, para poder parar
+            self._sigue()
+            self._xdotool("type", "--clearmodifiers", "--delay", "14", "--", texto[i:i + 25])
+
+    def tecla(self, combo):
+        self._sigue()
+        self._xdotool("key", "--clearmodifiers", "--", *combo.split())
+
+    @staticmethod
+    def _xdotool(*a):
+        r = subprocess.run(["xdotool", *a], capture_output=True, text=True, timeout=30)
+        if r.returncode or "No such key" in r.stderr:
+            raise ValueError(r.stderr.strip()[:200] or "xdotool ha fallado")

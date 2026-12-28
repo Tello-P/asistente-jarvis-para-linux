@@ -1,0 +1,24 @@
+# ~/.config/jarvis/config.toml — descomenta solo lo que quieras cambiar.
+# Después: systemctl --user restart jarvis
+
+[voz]
+# umbral = 0.35            # súbelo si se activa solo; bájalo si no te oye
+# whisper = "small"        # "base" = más rápido, se equivoca más
+# silencio_s = 0.9
+# activa = true
+
+[local]
+# modelo = "qwen3:4b-instruct"
+# pensar = false
+# mantener = "4h"          # tiempo que el modelo ocupa RAM tras usarlo
+
+[claude]
+# modelo = ""              # "" = el de tu cuenta; "sonnet" gasta menos cuota que "opus"
+# max_minutos = 15
+
+[seguridad]
+# confirmar = "riesgo"     # "siempre" = pregunta antes de cada acción
+
+[pantalla]
+# panel = "abajo-derecha"
+# velocidad = 1600

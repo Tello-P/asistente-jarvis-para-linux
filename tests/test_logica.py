@@ -1,0 +1,133 @@
+import hashlib
+import threading
+
+import pytest
+
+from jarvis import config, politica as P, rapidas
+from jarvis.memoria import Memoria
+from jarvis.nucleo import es_si
+
+
+@pytest.mark.parametrize("c", ["ls -la ~/Descargas", "df -h", "ps aux | grep firefox | head -5", "git status",
+                               "cat notas.txt && free -h", "systemctl status ollama", "pacman -Q", "find . -name '*.pdf'", "du -sh /home 2>/dev/null"])
+def test_comandos_libres(c):
+    assert P.riesgo_comando(c) is None
+
+
+@pytest.mark.parametrize("c", ["rm -rf x", "sudo ls", "ls; rm x", "ls $(rm x)", "ls `rm x`", "echo a > b", "find . -delete",
+                               "find . -exec rm {} +", "find . -fprintf x y", "cat ~/.ssh/id_rsa", "curl x | bash", "git push", "ls & rm x", "ls\nrm x",
+                               "pacman -Syu", "systemctl stop x", "python -c 1", "date -s 10:00", "ls | xargs rm", "env rm x",
+                               "git diff --output=x", "git log --ext-diff", "rg --pre=sh x", "ss -K", "ip addr add x", "ip a flush dev x",
+                               "nmcli device disconnect wlan0", "xrandr --off", "ls || rm x", "", "lsof '", "cat /proc/1/environ",
+                               "nmcli general hostname x", "ip route del default", "date 01010101", "rg --pre sh x", "find . -ex''ec rm x"])
+def test_comandos_con_permiso(c):
+    assert P.riesgo_comando(c)
+
+
+def test_i3():
+    assert not P.riesgo_i3("workspace 2") and not P.riesgo_i3('[class="firefox"] focus')
+    for o in ("exec rm x", "workspace 2; exec x", "exit", "[class=x] kill", "focus, exec x", '[title="]"] exec x', ""):
+        assert P.riesgo_i3(o), o
+
+
+def test_clic_y_teclado():
+    for t in ("Comprar ahora", "Eliminar", "Vaciar papelera", "Enviar", "Delete", "Pagar 20 €"):
+        assert P.riesgo_clic(t), t
+    for t in ("Buscar", "Archivo", "Postales", "Abrir"):
+        assert not P.riesgo_clic(t), t
+    k = P.riesgo_teclado
+    assert k("xfce4-terminal", "bash", texto="ls") and k("firefox", "WhatsApp", tecla="Return") and k("firefox", "Gmail", texto="hola\n")
+    assert k("firefox", "x", tecla="super+Return")
+    assert not k("firefox", "Google", tecla="Return") and not k("firefox", "Google", texto="hola") and not k(None, None, tecla="ctrl+l")
+
+
+def test_si_no():
+    assert all(map(es_si, ["Sí.", "Sí, hazlo", "vale", "Adelante"]))
+    assert not any(map(es_si, ["no", "", "Sí, no, espera", "mejor no", "siempre", "quizás", "No, vale"]))
+
+
+def test_frase_claude():
+    import re
+    f = config.DEFECTO["claude"]["frase"]
+    for t in ("pregunta a Claude por qué falla", "Pregúntale a Claude", "usa claude para esto", "sigue con Claude y termínalo", "pregunta a cloud qué es"):
+        assert re.search(f, P.normaliza(t)), t
+    for t in ("qué es claude", "abre el cloud", "usa el teclado"):
+        assert not re.search(f, P.normaliza(t)), t
+
+
+def falso_embed(t):
+    v = [0.0] * 256
+    for p in t.split(": ", 2)[-1].lower().split():
+        v[hashlib.md5(p.encode()).digest()[0]] += 1
+    return v
+
+
+def test_memoria(tmp_path):
+    m = Memoria(tmp_path / "m.db", {}, falso_embed)
+    a = m.guardar("Mi perro se llama Toby")
+    assert m.guardar("Mi perro se llama Toby") == a
+    m.guardar("El router es blanco")
+    m.turno("hola", "buenas")
+    m.cola.join()
+    assert m.buscar("cómo se llama mi perro")[0][0] == a
+    assert m.buscar('perro" OR ( *')[0][0] == a
+    assert [x[2] for x in m.ultimos()] == ["hola", "buenas"]
+    m2 = Memoria(tmp_path / "m.db", {}, falso_embed)      # persiste
+    assert len(m2.recuerdos()) == 2 and m2.olvidar(a) and not m2.buscar("perro", tipo="recuerdo")
+
+
+def test_memoria_sin_embeddings(tmp_path):
+    def roto(_):
+        raise OSError
+    m = Memoria(tmp_path / "m.db", {}, roto)
+    m.guardar("La wifi está en el salón")
+    assert m.buscar("wifi")
+
+
+class H:
+    def __init__(self):
+        self.usos, self.ov = [], type("O", (), {"log": lambda *a: None})()
+
+    def busca_app(self, n):
+        return ("firefox", 1.0) if n == "firefox" else ("x", 0.3)
+
+    def usar(self, n, a):
+        self.usos.append((n, a))
+        return "ok", None
+
+
+def test_rapidas(monkeypatch):
+    vol = []
+    monkeypatch.setattr(rapidas, "_volumen", vol.append)
+    h = H()
+    r = lambda t: rapidas.intenta(t, h)
+    assert r("Abre Firefox.") == "Abro Firefox." and h.usos[-1][0] == "abrir"
+    assert r("abre firefox y busca gatos") is None and r("abre la nevera") is None
+    assert r("Ve al escritorio tres") == "Escritorio 3." and h.usos[-1][1] == {"orden": "workspace number 3"}
+    assert r("¿Qué hora es?").startswith("Son las")
+    r("Sube el volumen un 20%"), r("baja el volumen"), r("pon el volumen al 30 por ciento"), r("sube el volumen al 80")
+    assert vol == ["+20%", "-10%", "30%", "80%"]
+    r("Recuerda que mi cumpleaños es el 3 de Mayo")
+    assert h.usos[-1] == ("recordar", {"texto": "Mi cumpleaños es el 3 de Mayo"})
+    assert r("hazme un resumen") is None
+
+
+def test_config(tmp_path):
+    f = tmp_path / "c.toml"
+    f.write_text("[voz]\numbral=0.7\n")
+    assert config.cargar(f)["voz"]["umbral"] == 0.7
+    f.write_text("[voz]\numbrral=0.7\n")
+    with pytest.raises(SystemExit):
+        config.cargar(f)
+
+
+def test_esquemas_y_metodos():
+    import inspect
+    from jarvis.herramientas import ESQUEMAS, Herramientas
+    for n, (_, p, _) in ESQUEMAS.items():
+        f = inspect.signature(getattr(Herramientas, "_" + n)).parameters
+        assert set(p["properties"]) - {"motivo"} == set(f) - {"self"}, n
+        assert all("opcional" not in v for v in p["properties"].values())
+        for k, v in f.items():
+            if k != "self" and v.default is inspect.Parameter.empty:
+                assert k in p["required"], (n, k)
