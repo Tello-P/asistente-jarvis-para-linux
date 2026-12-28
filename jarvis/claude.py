@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from .config import DATOS, Cancelado
+from .nube import NoDisponible
 
 SISTEMA = """Eres el refuerzo de Jarvis, asistente de voz en el PC del usuario (EndeavourOS, i3, X11). Hablas español.
 Resuelves la tarea controlando el PC con las herramientas mcp__jarvis__*. El usuario ve en pantalla cada «motivo»: breve y claro.
@@ -43,6 +44,8 @@ class Claude:
              "--disable-slash-commands", "--system-prompt", SISTEMA]
         if self.cfg["modelo"]:
             a += ["--model", self.cfg["modelo"]]
+        if self.cfg["esfuerzo"]:
+            a += ["--effort", self.cfg["esfuerzo"]]
         if seguir and self.sesion:
             a += ["--resume", self.sesion]
         return a
@@ -51,7 +54,18 @@ class Claude:
     def ejecutable():
         return shutil.which("claude") or shutil.which("claude", path=str(Path.home() / ".local/bin"))
 
-    def responder(self, tarea, seguir=False):
+    def lista(self):
+        """¿Es Claude el cerebro principal?"""
+        return bool(self.cfg["activo"] and self.cfg["siempre"] and self.ejecutable())
+
+    def principal(self, contexto):
+        """Responde como cerebro principal. Lanza NoDisponible, con lo ya hecho, si no puede."""
+        *antes, ultimo = contexto[1:]
+        charla = "\n".join(f"{'Usuario' if m['role'] == 'user' else 'Jarvis'}: {m['content']}" for m in antes)
+        tarea = (f"[Conversación reciente, solo como contexto:\n{charla}]\n\n" if charla else "") + ultimo["content"]
+        return self.responder(tarea, reserva=True)
+
+    def responder(self, tarea, seguir=False, reserva=False):
         if not self.ejecutable():
             return "No encuentro Claude Code. Instálalo y ejecuta «claude» una vez para entrar en tu cuenta."
         trabajo = DATOS / "claude"
@@ -67,7 +81,7 @@ class Claude:
         if not self.cfg["usar_api_key"]:
             env.pop("ANTHROPIC_API_KEY", None)
         self.ov.estado("claude", "Claude está pensando…")
-        final, error = None, None
+        final, error, hechos = None, None, []
         errf = open(trabajo / "error.log", "w+")
         self.p = p = subprocess.Popen(self.orden(mcp, seguir), cwd=trabajo, env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=errf, start_new_session=True)
@@ -85,6 +99,9 @@ class Claude:
                     for b in e["message"].get("content", []):
                         if b.get("type") in ("text", "thinking") and (b.get("text") or b.get("thinking")):
                             self.ov.log("claude", (b.get("text") or b.get("thinking"))[:500])
+                        elif b.get("type") == "tool_use" and not b["name"].endswith(("ver_pantalla", "captura", "WebSearch")):
+                            args = {k: v for k, v in b.get("input", {}).items() if k != "motivo"}
+                            hechos.append(f"{b['name'].removeprefix('mcp__jarvis__')} {json.dumps(args, ensure_ascii=False)[:200]}")
                     self.ov.estado("claude", "Claude está pensando…")
                 elif e.get("type") == "result":
                     self.sesion = e.get("session_id")
@@ -103,4 +120,6 @@ class Claude:
         errf.seek(0)
         det = (final or errf.read() or "sin respuesta").strip()[:300]
         self.ov.log("error", det)
+        if reserva:
+            raise NoDisponible(det, hechos)
         return "Claude no ha podido terminar. Tienes el error en el panel."

@@ -51,6 +51,19 @@ def es_eco(t, dicho):
     return len(a) >= 3 and sum(p in set(b) for p in a) / len(a) >= 0.7
 
 
+# Palabras con las que nadie termina una frase. Con tilde no cuentan: «¿para qué?», «creo que sí».
+COLGADA = re.compile(r"\b(y|e|o|u|ni|que|de|del|el|la|los|las|un|unos|unas|a|al|en|con|sin|por|para|pero|porque|como|cuando|donde"
+                     r"|adem[aá]s|entonces|aunque|mientras|pues|mi|tu|su|mis|tus|sus|lo|le|les|se|muy|sobre|entre|hasta|desde|eh|em)$")
+
+
+def inacabada(t):
+    """¿Parece que el usuario se ha quedado a media frase?"""
+    t = t.strip().lower()
+    if t.endswith(("...", "…", ",", ":")):
+        return True
+    return not t.endswith(("?", "!")) and len(t.split()) > 1 and bool(COLGADA.search(t.rstrip(". ")))
+
+
 PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local|en privado)\b[\s,:.]*", re.I)
 
 
@@ -75,6 +88,7 @@ class Nucleo:
         self.t_corte = 0.0
         self.volumen = 0.0              # a qué volumen suele llegar la voz del usuario
         self.frases = queue.Queue()
+        self.a_medias, self.t_medias = "", 0.0      # frase sin terminar y hasta cuándo se espera el resto
         self.eco = self.oido = self.voz = self.trans = None
         if self.cfg["voz"]["activa"]:
             from .voz import CancelaEco, Oido, Transcriptor, Voz
@@ -96,7 +110,7 @@ class Nucleo:
         self.ov.estado("escuchando", "Te escucho…")
 
     def cierra(self):
-        self.abierta = False
+        self.abierta, self.a_medias = False, ""
         self.ov.estado("listo", "Di «hey Jarvis» para volver a hablar", ms=2500)
 
     def despierta(self):
@@ -109,6 +123,11 @@ class Nucleo:
     def tic(self, hay_voz):
         """Lo llama el oído continuamente: cierra la conversación si nadie habla."""
         if self.ocupado or hay_voz or not self.frases.empty() or not self.cola.empty():
+            return
+        if self.a_medias:
+            if time.time() > self.t_medias:     # no ha seguido: se atiende lo que hay
+                t, self.a_medias = self.a_medias, ""
+                self.cola.put(t)
             return
         if self.abierta and time.time() > self.vence:
             self.cierra()
@@ -128,6 +147,7 @@ class Nucleo:
         return volumen >= max(0.002, (0.6 if ajustando else 0.25) * self.volumen)
 
     def oye(self, audio, desde):
+        self.t_medias = max(self.t_medias, time.time() + 5)       # da tiempo a transcribir la continuación
         self.frases.put((audio, desde))
 
     def transcribe(self):
@@ -181,6 +201,14 @@ class Nucleo:
             self.ov.log("oye", t)       # ya se ha callado: no hay nada más que hacer
             self.abre()
             return
+        if self.a_medias:
+            t, self.a_medias = f"{self.a_medias.rstrip(' .…')} {t}", ""
+        if inacabada(t):
+            self.ov.log("oye", f"{t}  (sigue, te espero)")
+            self.abre()
+            self.t_medias = time.time() + self.cfg["voz"]["medias_s"]
+            self.a_medias = t
+            return
         self.cola.put(t)
 
     @property
@@ -188,7 +216,7 @@ class Nucleo:
         return self.voz.fin if not self.voz.hablando else time.time()
 
     def precarga(self):
-        if not self.nube.lista():       # con la nube activa no se gasta RAM en el modelo local
+        if not self.nube.lista() and not self.claude.lista():       # con la nube activa no se gasta RAM en el modelo local
             threading.Thread(target=self.local.precarga, daemon=True).start()
 
     def escucha(self):
@@ -199,6 +227,7 @@ class Nucleo:
 
     def para(self):
         """Parada de emergencia. Se puede llamar desde cualquier hilo."""
+        self.a_medias = ""
         self.cancel.set()
         while not self.cola.empty():
             try:
@@ -266,13 +295,22 @@ class Nucleo:
         return r
 
     def piensa(self, texto):
+        hechos = []
+        if self.claude.lista():
+            try:
+                return self.claude.principal(self.local.contexto(texto))
+            except NoDisponible as e:
+                hechos = e.hechos
+                self.ov.log("piensa", f"Claude no disponible ({e}). Sigo con la reserva.")
         if not self.nube.lista():
-            return self.local.responder(texto)
+            return self.local.responder(texto, nota(hechos))
         try:
-            return self.nube.responder(self.local.contexto(texto))
+            ctx = self.local.contexto(texto)
+            ctx[-1]["content"] += nota(hechos)
+            return self.nube.responder(ctx)
         except NoDisponible as e:
             self.ov.log("piensa", f"Nube no disponible ({e}). Sigo con el modelo local, más lento.")
-            return self.local.responder(texto, nota(e.hechos))
+            return self.local.responder(texto, nota(hechos + e.hechos))
 
     def trabaja(self):
         while True:

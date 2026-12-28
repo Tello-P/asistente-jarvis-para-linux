@@ -29,3 +29,13 @@ def test_cancela_eco_respeta_el_micro_elegido(monkeypatch, micro):
     assert e.activa()
     carga = next(a for a in usos if a[0] == "load-module")
     assert [x for x in carga if x.startswith("source_master")] == ([f"source_master={micro}"] if micro else [])
+
+
+def test_una_pausa_corta_no_corta_la_frase():
+    vad = lambda a: ((lambda i: (len(i) > 0, (len(a) - i[-1] - 1) / 16000 if len(i) else 9))(np.nonzero(a)[0]))
+    s = voz.Segmentador(config.DEFECTO["voz"], vad)
+    habla, calla = np.full(voz.TROZO, 9000, np.int16), np.zeros(voz.TROZO, np.int16)
+    pausa = config.DEFECTO["voz"]["silencio_s"]
+    audio = [habla] * 20 + [calla] * 15 + [habla] * 20 + [calla] * 30        # pausa de 1,2 s en medio
+    frases = [f for f in (s.mete(x, pausa) for x in audio) if f is not None]
+    assert len(frases) == 1 and np.count_nonzero(frases[0]) == 40 * voz.TROZO

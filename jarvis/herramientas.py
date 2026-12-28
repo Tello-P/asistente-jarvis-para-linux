@@ -105,6 +105,11 @@ class Herramientas:
                 self.ov.log("error", r[:200])
             return r if isinstance(r, tuple) else (r, None)
 
+    def _riesgo(self, que, *a, **k):
+        """Motivo para preguntar según el nivel de `confirmar`, o None."""
+        nivel = "minimo" if self.cfg["seguridad"]["confirmar"] == "minimo" else "riesgo"
+        return getattr(politica, f"{nivel}_{que}")(*a, **k)
+
     def _permiso(self, motivo, detalle):
         """True si se puede seguir."""
         if not motivo and self.cfg["seguridad"]["confirmar"] == "siempre":
@@ -147,7 +152,7 @@ class Herramientas:
         e = self.els[id - 1]
         nombre = e["nombre"] or e["valor"] or e["tipo"]
         self.ov("marca", rect=e["rect"], texto=nombre)
-        if not self._permiso(politica.riesgo_clic(nombre), f"Clic en «{nombre}»"):
+        if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}»"):
             return self.NO
         self.ov("marca", rect=e["rect"], texto=nombre)
         self.ov.log("hace", f"Clic en «{nombre}»")
@@ -167,7 +172,7 @@ class Herramientas:
         real = " ".join(e["nombre"] for e in self.els
                         if e["rect"][0] <= px <= e["rect"][0] + e["rect"][2] and e["rect"][1] <= py <= e["rect"][1] + e["rect"][3])
         self.ov("marca", rect=[px - 22, py - 22, 44, 44], texto=etiqueta)
-        riesgo = politica.riesgo_clic(etiqueta) or politica.riesgo_clic(real)
+        riesgo = self._riesgo("clic", etiqueta) or self._riesgo("clic", real)
         if not self._permiso(riesgo, f"Clic en «{etiqueta or real}»"):
             return self.NO
         self.ov.log("hace", f"Clic en «{etiqueta}»")
@@ -190,7 +195,7 @@ class Herramientas:
     # ---- teclado ----
     def _teclado(self, detalle, **k):
         v = self.esc.activa()
-        if not self._permiso(politica.riesgo_teclado(v and v["clase"], v and v["titulo"], **k), detalle):
+        if not self._permiso(self._riesgo("teclado", v and v["clase"], v and v["titulo"], **k), detalle):
             return False
         # La confirmación tarda: el foco puede ser otro.
         d = self.esc.activa()
@@ -312,14 +317,14 @@ class Herramientas:
         return "\n".join(res) or "No hay ventanas"
 
     def _i3(self, orden):
-        if not self._permiso(politica.riesgo_i3(orden), f"i3: {orden}"):
+        if not self._permiso(self._riesgo("i3", orden), f"i3: {orden}"):
             return self.NO
         self.ov.log("hace", f"i3: {orden}")
         r = self._i3msg("--", orden)
         return "Error: " + r[:300] if '"success":false' in r or "ERROR" in r else "Hecho"
 
     def _comando(self, cmd):
-        if not self._permiso(politica.riesgo_comando(cmd), cmd):
+        if not self._permiso(self._riesgo("comando", cmd), cmd):
             return self.NO
         self.ov.log("hace", f"$ {cmd[:300]}")
         env = {**os.environ, "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat"}

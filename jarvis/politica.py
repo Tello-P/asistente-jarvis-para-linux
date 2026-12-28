@@ -3,6 +3,7 @@
 Lista blanca: solo pasa sin preguntar lo que se sabe inofensivo. Es una red de
 seguridad para errores del modelo, no una jaula contra un programa malicioso.
 """
+import os
 import re
 import shlex
 import unicodedata
@@ -110,3 +111,67 @@ def riesgo_teclado(clase, titulo, tecla=None, texto=""):
     if intro and MENSAJERIA.search(f"{clase} {titulo}"):
         return "puede enviar un mensaje"
     return None
+
+
+# ---- confirmar = "minimo": actúa sin preguntar salvo en lo que no tiene vuelta atrás ----
+_P = r"(?<![\w.-])"             # principio de palabra; vale /bin/rm, no vale --rm
+_F = r"(?![\w.-])"
+ADMIN = re.compile(_P + r"(sudo|su|doas|pkexec|run0)" + _F)
+BORRA = re.compile(
+    _P + r"(rm|rmdir|unlink|shred|srm|truncate|dd|wipefs|fdisk|parted|mkfs[.\w]*|trash[\w-]*)" + _F
+    + r"|\bgio\s+trash\b|\s--?delete\b|--remove-source-files|\brmtree\b|\bos\.(remove|unlink|rmdir)\b|\.unlink\(|\bunlinkSync\b"
+    + r"|\bgit\b.*\b(clean|reset\s+--hard|checkout\s+(--|\.)|restore|branch\s+-D|stash\s+(drop|clear))"
+    + r"|\bgit\b.*\bpush\b.*(\s-f\b|--force|--delete|\s\+\w)|\bcrontab\s+-r\b"
+    + r"|\b(uninstall|prune)\b|\bdrop\s+(table|database)\b|\bdelete\s+from\b", re.I)
+APAGA = re.compile(_P + r"(poweroff|reboot|shutdown|halt)" + _F + r"|\bi3-msg\b.*\bexit\b|\bloginctl\s+(terminate|kill)", re.I)
+CREDENCIAL = re.compile(
+    r"\.ssh\b|\.gnupg|/shadow\b|\.env\b|credential|id_rsa|id_ed25519|\.pem\b|\.netrc|logins\.json|key4\.db|cookies|keyring"
+    r"|/environ\b|clave-nube|\.password-store|\.kdbx", re.I)
+PROPIO = re.compile(r"\bjarvis\s+si\b|jarvis\.sock|jarvis\S*/(config\.toml|politica\.py)", re.I)
+REDIRIGE = re.compile(r"(?<![>&=-])>\|?\s*(?![>&(])(\"[^\"]+\"|'[^']+'|[^\s;&|<>]+)")
+COMPRA = re.compile(r"\b(compra\w*|pagar?|pago|pedido|suscri\w+|transferi\w+|buy|pay|order|purchase|checkout|subscribe)\b")
+BORRA_CLIC = re.compile(r"\b(elimina\w*|borra\w*|vacia\w*|formatea\w*|desinstala\w*|sobrescribir|delete|remove|erase|format|uninstall|overwrite"
+                        r"|apagar|reiniciar|shut ?down|restart)\b")
+
+
+def _existe(ruta):
+    r = os.path.expanduser(os.path.expandvars(ruta.strip("\"'")))
+    return not r.startswith("/dev/") and os.path.isfile(os.path.join(os.path.expanduser("~"), r))
+
+
+def minimo_comando(cmd):
+    if not cmd.strip():
+        return "no se entiende el comando"
+    # También sin comillas ni barras: r''m y \rm son rm.
+    for c in (cmd, re.sub(r"['\"\\]", "", cmd)):
+        if ADMIN.search(c):
+            return "necesita permisos de administrador"
+        if BORRA.search(c):
+            return "borra o destruye datos"
+        if APAGA.search(c):
+            return "apaga el equipo o cierra la sesión"
+        if CREDENCIAL.search(c):
+            return "toca contraseñas o claves"
+        if PROPIO.search(c):
+            return "cambia los permisos de Jarvis"
+    if any(_existe(m[1]) for m in REDIRIGE.finditer(cmd)):
+        return "sobrescribe un archivo"
+    return None
+
+
+def minimo_i3(orden):
+    if re.search(r"(^|[;,\]])\s*exit\b", orden):
+        return "cierra la sesión"
+    return minimo_comando(orden)
+
+
+def minimo_clic(etiqueta):
+    e = normaliza(etiqueta)
+    return f"pulsa «{etiqueta[:60]}»" if COMPRA.search(e) or BORRA_CLIC.search(e) else None
+
+
+def minimo_teclado(clase, titulo, tecla=None, texto=""):
+    if tecla:
+        partes = {p.lower() for p in re.split(r"[+\s]", tecla)}
+        return "borrado permanente" if "shift" in partes and "delete" in partes else None
+    return minimo_comando(texto) if texto.strip() and TERMINAL.search(clase or "") else None

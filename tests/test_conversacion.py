@@ -32,7 +32,8 @@ def test_eco_adios_no():
 @pytest.fixture
 def n():
     x = N.Nucleo.__new__(N.Nucleo)
-    x.cfg = {"voz": {"conversacion_s": 30}, "seguridad": {"espera_s": 1}}
+    x.a_medias, x.t_medias = "", 0
+    x.cfg = {"voz": {"conversacion_s": 30, "medias_s": 5}, "seguridad": {"espera_s": 1}}
     x.cola, x.frases, x.cancel = queue.Queue(), queue.Queue(), threading.Event()
     x.abierta = x.ocupado = x.cortado = False
     x.volumen = 0.1
@@ -110,3 +111,22 @@ def test_para_suelto_no_es_una_orden(n):
     for t in ("Para mañana", "No"):         # respuestas válidas a una pregunta
         n.entiende(t, time.time()); assert n.cola.get_nowait() == t
     n.entiende("Gracias", time.time()); assert n.cola.empty() and not n.abierta
+
+
+def test_frase_a_medias():
+    for t in ("Dile que no me oye y que además", "Busca en la carpeta de", "Quiero que abras...", "Apunta leche, pan,", "Ponme la canción de los."):
+        assert N.inacabada(t), t
+    for t in ("Abre Firefox", "¿Para qué?", "Creo que sí.", "Qué hora es", "Sube más", "Sí", "¿Y tú qué?"):
+        assert not N.inacabada(t), t
+
+
+def test_espera_y_junta_la_continuacion(n, monkeypatch):
+    ahora = [1000.0]
+    monkeypatch.setattr(N.time, "time", lambda: ahora[0])
+    n.entiende("Dile que no me oye y que además", ahora[0])
+    ahora[0] += 3; n.tic(False); assert n.cola.empty()
+    n.entiende("espere más.", ahora[0])
+    assert n.cola.get_nowait() == "Dile que no me oye y que además espere más." and not n.a_medias
+    n.entiende("Busca en la carpeta de", ahora[0])
+    ahora[0] += 6; n.tic(True); assert n.cola.empty()       # está hablando
+    n.tic(False); assert n.cola.get_nowait() == "Busca en la carpeta de"

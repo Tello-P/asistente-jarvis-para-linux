@@ -14,11 +14,12 @@ DEFECTO = {
         "palabra_clave": "hey_jarvis_v0.1",
         "umbral": 0.35,         # más alto = menos falsos despertares
         "espanol": True,        # reconoce también «hey Jarvis» con acento español
-        "umbral_es": 0.9,
+        "umbral_es": 0.6,       # la cancelación de eco baja algo la puntuación
         "whisper": "small",     # tiny / base / small / medium
         "piper": "es_ES-davefx-medium",
-        "silencio_s": 0.7,      # pausa que da la frase por terminada
-        "max_frase_s": 20,
+        "silencio_s": 1.5,      # pausa que da la frase por terminada
+        "medias_s": 5,          # si la frase queda a medias («…y que además»), espera esto a que sigas
+        "max_frase_s": 40,
         "conversacion_s": 30,   # sigue escuchando este tiempo tras su última respuesta
         "cancelar_eco": True,   # para poder cortarle hablando encima, sin auriculares
         "hablar_max": 400,      # caracteres que lee en alto; el resto, en el panel
@@ -46,13 +47,15 @@ DEFECTO = {
     },
     "claude": {
         "activo": True,
+        "siempre": False,       # True = Claude lo piensa todo; Gemini y el modelo local quedan de reserva
         "frase": r"\b(?:pregunt\w*|usa|sigue|continua|consulta\w*|llama|pide\w*)\s+(?:a\s+|con\s+)?(?:claude|claud|clod|cloud|clau)\b",
         "modelo": "",           # vacío = el de tu cuenta; o "sonnet", "opus"...
+        "esfuerzo": "",         # razonamiento: "low", "medium", "high"...; vacío = el normal
         "usar_api_key": False,  # False = ignora ANTHROPIC_API_KEY y usa tu suscripción
         "max_minutos": 15,
     },
     "seguridad": {
-        "confirmar": "riesgo",  # "riesgo" o "siempre"
+        "confirmar": "riesgo",  # "minimo" (solo borrar, sudo, pagar...), "riesgo" o "siempre"
         "espera_s": 30,         # sin respuesta = no
     },
     "pantalla": {

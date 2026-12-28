@@ -35,7 +35,7 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 | hablarle encima mientras responde | se calla y te atiende |
 | «para», «espera», «no, en el otro campo» mientras trabaja | se detiene y hace la corrección |
 | «gracias», «eso es todo» | cierra el micro; vuelve a esperar «hey Jarvis» |
-| cualquier otra cosa | Gemini; de reserva, el modelo local |
+| cualquier otra cosa | Gemini; de reserva, el modelo local (o Claude primero, con `siempre = true` en `[claude]`) |
 | «en local, …» | esa orden no va a la nube ni queda en el historial |
 | «pregunta a Claude…», «usa Claude para…» | lo resuelve Claude con tu cuenta |
 | «sigue con Claude…» | continúa la última conversación con Claude |
@@ -53,7 +53,7 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 - Actúa con tu usuario. Pide confirmación para comandos que no sean de simple lectura, cerrar ventanas, escribir en terminales,
   Intro en mensajería y botones tipo Eliminar/Pagar/Enviar. Sin respuesta en 30 s = no.
 - `sudo` abre una ventana de contraseña que ni Jarvis ni Claude ven.
-- Es una red contra errores, no una jaula: un botón sin texto reconocible puede escaparse. `confirmar = "siempre"` pregunta por todo.
+- Es una red contra errores, no una jaula: un botón sin texto reconocible puede escaparse. `confirmar = "siempre"` pregunta por todo; `"minimo"` solo por sudo, borrar o sobrescribir, apagar, contraseñas y pagos.
 - Al usar Gemini o Claude se envía a Google o Anthropic tu petición, los recuerdos y mensajes recientes relevantes, y lo que lean: texto de ventanas, capturas, salidas de comandos y recuerdos que busque.
 - La memoria está sin cifrar en `~/.local/share/jarvis/memoria.db`, solo legible por tu usuario.
 
@@ -64,7 +64,7 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 - Se corta solo al hablar: baja el volumen de los altavoces o usa auriculares. Si el sonido va mal, `cancelar_eco = false` (entonces, para cortarle mientras habla, di «hey Jarvis»).
 - Con el micro abierto, la tele o una conversación cercana puede tomarse por una orden: ciérralo con «gracias» o `$mod+F12`, o baja `conversacion_s`.
 - Otro micro que no sea el predeterminado: arranca Jarvis con la variable `PULSE_SOURCE` (nombres: `pactl list short sources`).
-- `jarvis micro` muestra cuánto se parece lo que dices. No te oye: baja `umbral_es` (0.7) o `umbral` (0.2, pronunciación inglesa). Se activa solo: súbelos (0.97 y 0.6).
+- `jarvis micro` muestra cuánto se parece lo que dices. No te oye: baja `umbral_es` (0.4) o `umbral` (0.2, pronunciación inglesa). Se activa solo: súbelos (0.9 y 0.6).
 - Chrome/Chromium: ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
 
 ## Pruebas
