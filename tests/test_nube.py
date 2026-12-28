@@ -179,3 +179,12 @@ def test_tipos_de_cuota():
 
 
 CUOTA_TXT = json.dumps(CUOTA[1])
+
+
+def test_modelo_lento_pasa_al_siguiente(srv):
+    n, guion, ped = srv
+    n.cfg["contesta_s"] = 0.5
+    guion += [(200, "lento"), ok("Rápido.")]
+    t = time.time()
+    assert n.responder(CTX) == "Rápido." and time.time() - t < 2
+    assert [p[0]["model"] for p in ped] == ["a", "b"] and n.vetados["a"] > time.time() + 60

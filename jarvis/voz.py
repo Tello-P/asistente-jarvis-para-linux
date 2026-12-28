@@ -1,9 +1,10 @@
 """Oír y hablar: openWakeWord + Whisper + Piper, con audio por PipeWire/PulseAudio."""
-import queue
+import os
 import re
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -47,8 +48,10 @@ class CancelaEco:
             # PulseAudio retoca el volumen del micro por defecto y eso impide distinguir el eco; PipeWire no.
             ganancia = [] if "PipeWire" in (self._pactl("info") or "") else \
                 ["aec_args=analog_gain_control=0\\ digital_gain_control=0"]
+            # El módulo ignora PULSE_SOURCE: hay que decirle qué micro limpiar.
+            maestro = [f"source_master={os.environ['PULSE_SOURCE']}"] if os.environ.get("PULSE_SOURCE") else []
             self.modulo = self._pactl("load-module", "module-echo-cancel", "aec_method=webrtc",
-                                      f"source_name={self.MICRO}", f"sink_name={self.VOZ}", *ganancia)
+                                      f"source_name={self.MICRO}", f"sink_name={self.VOZ}", *maestro, *ganancia)
             if not self.modulo:
                 return False
             time.sleep(0.5)
@@ -101,6 +104,17 @@ class Segmentador:
         frase = np.concatenate(self.trozos).astype(np.float32) / 32768
         self.reinicia()
         return frase
+class Espanol:
+    """«Hey Jarvis» con acento español: red pequeña sobre las características que ya calcula openWakeWord."""
+    def __init__(self, ruta=Path(__file__).with_name("hey_jarvis_es.npz")):
+        with np.load(ruta) as d:
+            self.mu, self.sd, self.w1, self.b1, self.w2, self.b2 = (d[k] for k in ("mu", "sd", "w1", "b1", "w2", "b2"))
+
+    def __call__(self, rasgos):
+        """rasgos: las últimas 16 tramas de 96 valores (1,3 s). Devuelve 0..1."""
+        x = (np.asarray(rasgos, np.float32).reshape(-1) - self.mu) / self.sd
+        z = np.maximum(x @ self.w1 + self.b1, 0) @ self.w2 + self.b2
+        return float(1 / (1 + np.exp(-np.clip(z[0], -50, 50))))
 
 
 class Oido:
@@ -115,10 +129,19 @@ class Oido:
                           melspec_model_path=str(DATOS / "oww/melspectrogram.onnx"),
                           embedding_model_path=str(DATOS / "oww/embedding_model.onnx"))
         self.seg = Segmentador(cfg)
+        self.es = Espanol() if cfg["espanol"] else None
         self.p = None
 
     def arranca(self):
         threading.Thread(target=self._bucle, daemon=True).start()
+
+    def parecido(self, x):
+        """(inglés, español) para este trozo de audio."""
+        en = float(max(self.wake.predict(x).values()))
+        return en, self.es(self.wake.preprocessor.get_features(16)) if self.es else 0.0
+
+    def despierta(self, en, es):
+        return en >= self.cfg["umbral"] or es >= self.cfg["umbral_es"]
 
     def _lee(self):
         while True:
@@ -141,7 +164,7 @@ class Oido:
                 time.sleep(1)
 
     def _paso(self, x):
-        if max(self.wake.predict(x).values()) >= self.cfg["umbral"]:
+        if self.despierta(*self.parecido(x)):
             self.wake.reset()
             self.seg.reinicia()     # «hey Jarvis» no forma parte de la orden
             self.n.despierta()
@@ -162,15 +185,16 @@ class Oido:
 def prueba_micro(cfg):
     """Muestra en vivo cuánto se parece lo que dices a la palabra clave."""
     o = Oido(cfg, None)
-    print(f"Di «hey Jarvis» con pronunciación inglesa. Se activa desde {cfg['umbral']}. Ctrl+C para salir.")
-    pico, n = 0.0, 0
+    print(f"Di «hey Jarvis». Se activa desde {cfg['umbral']} en inglés o {cfg['umbral_es']} en español. Ctrl+C para salir.")
+    en, es, n = 0.0, 0.0, 0
     try:
         while True:
             x = o._lee()
-            pico, n = max(pico, float(max(o.wake.predict(x).values()))), n + 1
+            a, b = o.parecido(x)
+            en, es, n = max(en, a), max(es, b), n + 1
             if n % 12 == 0:
-                print(f"volumen {int(abs(x.astype(int)).max()):5}  parecido {pico:.2f} {'ACTIVADO' if pico >= cfg['umbral'] else ''}", flush=True)
-                pico = 0.0
+                print(f"volumen {int(abs(x.astype(int)).max()):5}  inglés {en:.2f}  español {es:.2f} {'ACTIVADO' if o.despierta(en, es) else ''}", flush=True)
+                en = es = 0.0
     except KeyboardInterrupt:
         o.p.kill()
 

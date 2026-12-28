@@ -2,17 +2,20 @@
 # Después: systemctl --user restart jarvis
 
 [voz]
-# umbral = 0.35            # súbelo si se activa solo; bájalo si no te oye
+# umbral = 0.35            # inglés: súbelo si se activa solo; bájalo si no te oye
+# umbral_es = 0.9          # acento español: igual (prueba con `jarvis micro`)
+# espanol = true
 # whisper = "small"        # "base" = más rápido, se equivoca más
-# silencio_s = 0.9
+# silencio_s = 0.7
 # conversacion_s = 30      # segundos con el micro abierto tras responder
 # cancelar_eco = true      # false si notas problemas de sonido
 # activa = true
 
 [nube]
 # activa = true
-# Al agotar el límite de uno pasa al siguiente. Todos tienen nivel gratuito (diciembre de 2026):
-# modelos = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-helium", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"]
+# Al agotar el límite de uno pasa al siguiente. Todos tienen nivel gratuito (diciembre de 2026); los «lite» son los rápidos:
+# modelos = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-helium", "gemini-3.6-flash", "gemini-3-flash-preview"]
+# contesta_s = 10          # si un modelo no contesta en este tiempo, prueba el siguiente
 # espera_s = 25            # si están todos al límite por minuto, cuánto espera antes de usar el local
 # razonar = "low"          # "medium" o "high" = mejor y más lento
 # vision = true            # false = nunca envía capturas

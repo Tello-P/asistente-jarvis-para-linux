@@ -13,9 +13,11 @@ DEFECTO = {
         "activa": True,
         "palabra_clave": "hey_jarvis_v0.1",
         "umbral": 0.35,         # más alto = menos falsos despertares
+        "espanol": True,        # reconoce también «hey Jarvis» con acento español
+        "umbral_es": 0.9,
         "whisper": "small",     # tiny / base / small / medium
         "piper": "es_ES-davefx-medium",
-        "silencio_s": 0.9,      # pausa que da la frase por terminada
+        "silencio_s": 0.7,      # pausa que da la frase por terminada
         "max_frase_s": 20,
         "conversacion_s": 30,   # sigue escuchando este tiempo tras su última respuesta
         "cancelar_eco": True,   # para poder cortarle hablando encima, sin auriculares
@@ -24,9 +26,10 @@ DEFECTO = {
     "nube": {
         "activa": True,         # sin clave (`jarvis clave`) se usa solo el modelo local
         "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        # Por orden de preferencia; al agotar uno se pasa al siguiente.
-        "modelos": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-helium", "gemini-3.6-flash",
-                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"],
+        # Por orden de preferencia; al agotar uno se pasa al siguiente. Los «lite» contestan en ~1 s.
+        "modelos": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen",
+                    "gemini-helium", "gemini-3.6-flash", "gemini-3-flash-preview"],
+        "contesta_s": 10,       # si un modelo no contesta en este tiempo, prueba el siguiente
         "espera_s": 25,         # si todos están al límite por minuto, espera hasta esto antes de ir al local
         "razonar": "low",       # "" para no enviarlo
         "vision": True,         # permite enviar capturas

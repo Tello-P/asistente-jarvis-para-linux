@@ -99,7 +99,7 @@ class Nube:
         def envia():
             try:
                 r = requests.post(self.cfg["url"].rstrip("/") + "/chat/completions", json=cuerpo, allow_redirects=False,
-                                  headers={"Authorization": "Bearer " + lee_clave()}, timeout=(8, 90))
+                                  headers={"Authorization": "Bearer " + lee_clave()}, timeout=(5, self.cfg["contesta_s"]))
                 res["r"] = r.status_code, r.text
             except requests.RequestException as e:
                 res["e"] = e
@@ -111,7 +111,7 @@ class Nube:
             hilo.join(0.05)
         if "e" in res:
             red = isinstance(res["e"], requests.ConnectionError)
-            raise Fallo("sin conexión" if red else "no contesta a tiempo", 20, todos=red)
+            raise Fallo("sin conexión" if red else "no contesta a tiempo", 20 if red else 120, todos=red)
         codigo, texto = res["r"]
         if codigo == 400 and "reasoning_effort" in cuerpo and re.search(r"reasoning|thinking", texto, re.I):
             self.sin_razonar.add(modelo)        # este modelo no admite ese nivel
