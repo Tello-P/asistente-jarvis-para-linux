@@ -131,3 +131,13 @@ def test_esquemas_y_metodos():
         for k, v in f.items():
             if k != "self" and v.default is inspect.Parameter.empty:
                 assert k in p["required"], (n, k)
+
+
+def test_orden_app(tmp_path, monkeypatch):
+    from jarvis import herramientas as M
+    monkeypatch.setattr(M, "APPS", [tmp_path])
+    (tmp_path / "chromium.desktop").write_text("[Desktop Entry]\nExec=/usr/bin/chromium %U\n")
+    (tmp_path / "gimp.desktop").write_text("[Desktop Entry]\nExec=gimp-3.0 %U\n")
+    f = M.Herramientas.orden_app
+    assert f("chromium") == ["/usr/bin/chromium", "--force-renderer-accessibility"]
+    assert f("gimp") == ["gtk-launch", "gimp"]

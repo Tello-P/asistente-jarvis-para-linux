@@ -109,7 +109,8 @@ def prueba_micro(cfg):
 class Transcriptor:
     def __init__(self, cfg):
         from faster_whisper import WhisperModel
-        self.m = WhisperModel(cfg["whisper"], device="cpu", compute_type="int8", cpu_threads=4, download_root=str(DATOS / "whisper"))
+        self.m = WhisperModel(cfg["whisper"], device="cpu", compute_type="int8", cpu_threads=4,
+                              download_root=str(DATOS / "whisper"), local_files_only=True)
 
     def __call__(self, audio):
         segs, _ = self.m.transcribe(audio, language="es", beam_size=2, hotwords="Jarvis, Claude, Firefox",

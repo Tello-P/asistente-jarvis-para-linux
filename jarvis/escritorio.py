@@ -128,7 +128,9 @@ class Escritorio:
         for ps in lineas.values():
             grupo = []
             for p in ps:            # separa columnas que tesseract junta en una línea
-                if grupo and p[0] - (grupo[-1][0] + grupo[-1][2]) > 2 * max(p[3], 8):
+                # Un hueco mayor que una letra, o un borde leído como [ ] |, separa controles.
+                hueco = p[0] - (grupo[-1][0] + grupo[-1][2]) if grupo else 0
+                if grupo and (hueco > max(p[3], 8) or p[4][0] in "[|(" or grupo[-1][4][-1] in "]|"):
                     res.append(grupo)
                     grupo = []
                 grupo.append(p)

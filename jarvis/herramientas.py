@@ -5,6 +5,7 @@ import difflib
 import io
 import os
 import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -17,6 +18,7 @@ from .config import Cancelado
 APPS = [Path.home() / ".local/share/applications", Path("/usr/local/share/applications"),
         Path("/usr/share/applications"), Path("/var/lib/flatpak/exports/share/applications"),
         Path.home() / ".local/share/flatpak/exports/share/applications"]
+CHROMIUM = re.compile(r"chrom|brave|vivaldi|msedge|microsoft-edge|opera", re.I)
 BIN = Path(__file__).parent / "bin"
 # Hace que las apps abiertas por Jarvis expongan sus botones y textos.
 ENV_APPS = {"GNOME_ACCESSIBILITY": "1", "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1", "ACCESSIBILITY_ENABLED": "1"}
@@ -255,6 +257,20 @@ class Herramientas:
         subprocess.Popen(args, env={**os.environ, **ENV_APPS}, start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    @staticmethod
+    def orden_app(ident):
+        """gtk-launch, salvo en navegadores Chromium: solo enseñan sus controles con un parámetro."""
+        f = next((d / f"{ident}.desktop" for d in APPS if (d / f"{ident}.desktop").is_file()), None)
+        m = f and re.search(r"^Exec=(.+)$", f.read_text(errors="replace"), re.M)
+        if m:
+            try:
+                args = [a for a in shlex.split(m[1]) if not re.fullmatch(r"%[a-zA-Z]|@@u?", a)]
+            except ValueError:
+                args = []
+            if args and CHROMIUM.search(Path(args[0]).name):
+                return args + ["--force-renderer-accessibility"]
+        return ["gtk-launch", ident]
+
     def _abrir(self, nombre):
         if re.match(r"https?://\S+$", nombre):
             args, que = ["xdg-open", nombre], nombre
@@ -262,7 +278,7 @@ class Herramientas:
             ident, p = self.busca_app(nombre)
             if p < 0.72:
                 return f"Error: no encuentro la aplicación «{nombre}»"
-            args, que = ["gtk-launch", ident], ident
+            args, que = self.orden_app(ident), ident
         if not self._permiso(None, f"Abrir {que}"):
             return self.NO
         antes = self.esc.activa()

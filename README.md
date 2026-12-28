@@ -43,7 +43,7 @@ Para Claude (opcional), instala Claude Code y ejecuta `claude` una vez para entr
 `~/.config/jarvis/config.toml`, y después `systemctl --user restart jarvis`.
 
 - No te oye: baja `umbral` (0.2). Se activa solo: súbelo (0.6).
-- Firefox/Chrome ya abiertos se leen por OCR; abiertos por Jarvis, normalmente también por sus controles.
+- Chrome/Chromium: ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
 
 ## Pruebas
 
