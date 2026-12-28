@@ -16,7 +16,9 @@ Crea una clave en <https://aistudio.google.com/apikey> y guárdala:
 jarvis clave
 ```
 
-Queda en `~/.config/jarvis/clave-nube`, solo legible por tu usuario. Sirve cualquier API compatible con OpenAI: mira `[nube]` en `config.ejemplo.toml`.
+Si un modelo llega a su límite (por minuto, tokens o día), pasa solo al siguiente de la lista `modelos` y vuelve al preferido cuando se renueva. Tus límites: <https://aistudio.google.com/rate-limit>.
+
+La clave queda en `~/.config/jarvis/clave-nube`, solo legible por tu usuario. Sirve cualquier API compatible con OpenAI: mira `[nube]` en `config.ejemplo.toml`.
 
 ## Claude (opcional)
 

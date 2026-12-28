@@ -66,6 +66,7 @@ def main():
         class Nada:
             lista = staticmethod(lambda _: {"hora": ("Dice la hora", {"type": "object", "properties": {}}, False)})
         n = Nube(cfg["nube"], Nada, None, threading.Event())
+        funcionan = 0
         for m in cfg["nube"]["modelos"]:
             t = time.time()
             try:
@@ -75,9 +76,13 @@ def main():
                     raise Fallo("no ha usado la herramienta de prueba", 0)
                 msgs += [{"role": "assistant", **r}] + [{"role": "tool", "tool_call_id": c["id"], "content": "10:30"} for c in r["tool_calls"]]
                 n.pide(m, msgs)
+                funcionan += 1
                 di(True, f"{m}, con herramientas: {time.time() - t:.1f} s")
             except Fallo as e:
-                di(False, f"{m}: {e}")
+                print(f"  --    {m}: {e}", flush=True)
+                if e.todos:
+                    break
+        di(funcionan > 0, f"{funcionan} de {len(cfg['nube']['modelos'])} modelos disponibles", "revisa la clave con `jarvis clave` o espera a que se renueve la cuota")
 
     print("Modelo local")
     l = cfg["local"]

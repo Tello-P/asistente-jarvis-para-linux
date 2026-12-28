@@ -24,7 +24,10 @@ DEFECTO = {
     "nube": {
         "activa": True,         # sin clave (`jarvis clave`) se usa solo el modelo local
         "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "modelos": ["gemini-3.8-flash", "gemini-3.6-flash"],    # por orden de preferencia
+        # Por orden de preferencia; al agotar uno se pasa al siguiente.
+        "modelos": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-helium", "gemini-3.6-flash",
+                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"],
+        "espera_s": 25,         # si todos están al límite por minuto, espera hasta esto antes de ir al local
         "razonar": "low",       # "" para no enviarlo
         "vision": True,         # permite enviar capturas
         "max_pasos": 20,

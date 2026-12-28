@@ -120,3 +120,62 @@ def test_clave_privada(srv):
     assert nube.CLAVE.stat().st_mode & 0o777 == 0o600
     nube.guarda_clave("")
     assert not nube.lee_clave() and not srv[0].lista()
+
+
+def minuto(s, que="GenerateRequestsPerMinutePerProject"):
+    return 429, [{"error": {"code": 429, "message": f"Quota exceeded for {que}. Please retry in {s}s."}}]
+
+
+def test_limite_por_minuto_cambia_y_vuelve(srv):
+    n, guion, ped = srv
+    guion += [minuto(0.3), ok("Uno."), ok("Dos.")]
+    assert n.responder(CTX) == "Uno."
+    n.vetados["a"] = time.time() - 1          # renovado
+    assert n.responder(CTX) == "Dos."
+    assert [p[0]["model"] for p in ped] == ["a", "b", "a"]
+    assert "peticiones por minuto" in str(n.ov.t)
+
+
+def test_todos_al_limite_espera_poco(srv):
+    n, guion, ped = srv
+    guion += [ok(None, "clic"), minuto(0.2, "InputTokensPerMinute"), minuto(30), ok("Seguido.")]
+    t = time.time()
+    assert n.responder(CTX) == "Seguido." and 1 < time.time() - t < 3
+    assert len(n.h.usos) == 1 and "límite de tokens" in str(n.ov.t) and ped[-1][0]["model"] == "a"
+    guion += [minuto(300), minuto(300)]
+    n.vetados.clear(); t = time.time()
+    with pytest.raises(nube.NoDisponible):
+        n.responder(CTX)
+    assert time.time() - t < 1
+
+
+def test_parada_mientras_espera(srv):
+    n, guion, _ = srv
+    guion += [minuto(20), minuto(20)]
+    threading.Timer(0.3, n.cancel.set).start()
+    with pytest.raises(config.Cancelado):
+        n.responder(CTX)
+
+
+def test_fallo_no_de_cuota_no_hace_bucle(srv):
+    n, guion, ped = srv
+    guion += [(400, {"error": {"message": "malo"}})] * 2
+    with pytest.raises(nube.NoDisponible):
+        n.responder(CTX)
+    assert len(ped) == 2
+
+
+def test_modelo_sin_nivel_de_razonamiento(srv):
+    n, guion, ped = srv
+    guion += [(400, {"error": {"message": "Thinking level low is not supported"}}), ok("Vale.")]
+    assert n.responder(CTX) == "Vale."
+    assert ped[1][0]["model"] == "a" and "reasoning_effort" not in ped[1][0]
+
+
+def test_tipos_de_cuota():
+    assert nube.interpreta_error(429, '{"error":{"message":"limit: 0, model: x"}}').espera == 86400
+    assert 0 < nube.hasta_medianoche() <= 86460
+    assert nube.interpreta_error(429, CUOTA_TXT).espera == pytest.approx(nube.hasta_medianoche(), abs=2)
+
+
+CUOTA_TXT = json.dumps(CUOTA[1])

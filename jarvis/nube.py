@@ -7,6 +7,8 @@ import os
 import re
 import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -24,9 +26,9 @@ class NoDisponible(Exception):
 
 class Fallo(Exception):
     """Este modelo no responde ahora; `espera` = segundos sin volver a probarlo."""
-    def __init__(self, motivo, espera, todos=False):
+    def __init__(self, motivo, espera, todos=False, cuota=False):
         super().__init__(motivo)
-        self.espera, self.todos = espera, todos
+        self.espera, self.todos, self.cuota = espera, todos, cuota
 
 
 def lee_clave():
@@ -44,6 +46,12 @@ def guarda_clave(clave):
             f.write(clave + "\n")
 
 
+def hasta_medianoche():
+    """Segundos hasta que Google renueva la cuota diaria (medianoche del Pacífico)."""
+    a = datetime.now(ZoneInfo("America/Los_Angeles"))
+    return 86400 - (a.hour * 3600 + a.minute * 60 + a.second) + 60
+
+
 def interpreta_error(codigo, cuerpo):
     try:
         d = json.loads(cuerpo)
@@ -54,9 +62,13 @@ def interpreta_error(codigo, cuerpo):
         msg = cuerpo
     msg = " ".join(msg.split())[:200]
     if codigo == 429:
-        diaria = re.search(r"per ?day", cuerpo, re.I)
         m = re.search(r'retry(?:Delay"\s*:\s*"| in )([\d.]+)', cuerpo)
-        return Fallo("cuota diaria agotada" if diaria else "demasiadas peticiones", 3600 if diaria else float(m[1]) + 1 if m else 60)
+        if re.search(r"limit: 0\b", cuerpo):
+            return Fallo("no incluido en tu nivel gratuito", 86400, cuota=True)
+        if re.search(r"per ?day", cuerpo, re.I):
+            return Fallo("cuota diaria agotada", hasta_medianoche(), cuota=True)
+        que = "tokens" if re.search(r"token", cuerpo, re.I) else "peticiones"
+        return Fallo(f"límite de {que} por minuto", float(m[1]) + 1 if m else 60, cuota=True)
     if codigo in (401, 403) or "api key" in msg.lower():
         return Fallo(f"clave rechazada ({msg})", 60, todos=True)
     if codigo == 402:
@@ -71,6 +83,7 @@ class Nube:
         self.cfg, self.h, self.ov, self.cancel = cfg, h, ov, cancel
         self.tools = [{"type": "function", "function": {"name": k, "description": d, "parameters": p}}
                       for k, (d, p, _) in h.lista(cfg["vision"]).items()]
+        self.sin_razonar = set()
         self.vetados = {}               # modelo -> hora hasta la que no se prueba
 
     def lista(self):
@@ -79,7 +92,7 @@ class Nube:
     def pide(self, modelo, mensajes):
         """Una petición. Va en otro hilo para que la parada sea inmediata."""
         cuerpo = {"model": modelo, "messages": mensajes, "tools": self.tools}
-        if self.cfg["razonar"]:
+        if self.cfg["razonar"] and modelo not in self.sin_razonar:
             cuerpo["reasoning_effort"] = self.cfg["razonar"]
         res = {}
 
@@ -100,6 +113,9 @@ class Nube:
             red = isinstance(res["e"], requests.ConnectionError)
             raise Fallo("sin conexión" if red else "no contesta a tiempo", 20, todos=red)
         codigo, texto = res["r"]
+        if codigo == 400 and "reasoning_effort" in cuerpo and re.search(r"reasoning|thinking", texto, re.I):
+            self.sin_razonar.add(modelo)        # este modelo no admite ese nivel
+            return self.pide(modelo, mensajes)
         if codigo != 200:
             raise interpreta_error(codigo, texto)
         try:
@@ -108,20 +124,31 @@ class Nube:
             raise Fallo("respuesta vacía o ilegible", 0)
 
     def responder(self, contexto):
-        """contexto: mensajes de sistema, historial y petición."""
-        hechos, motivo = [], "todos los modelos están en pausa"
-        for modelo in self.cfg["modelos"]:
-            if self.vetados.get(modelo, 0) > time.time():
-                continue
-            try:
-                return self._tarea(modelo, contexto, hechos)
-            except Fallo as f:
-                motivo = str(f)
-                self.ov.log("error", f"{modelo}: {motivo}")
-                self.vetados[modelo] = time.time() + f.espera
-                if f.todos:
-                    break
-        raise NoDisponible(motivo, hechos)
+        """contexto: mensajes de sistema, historial y petición. Usa el primer modelo con
+        cuota; si todos están en pausa pero alguno vuelve enseguida, lo espera."""
+        hechos, rotos, motivo, esperado = [], set(), "todos los modelos están en pausa", 0
+        while True:
+            for modelo in self.cfg["modelos"]:
+                if modelo in rotos or self.vetados.get(modelo, 0) > time.time():
+                    continue
+                try:
+                    return self._tarea(modelo, contexto, hechos)
+                except Fallo as f:
+                    motivo = str(f)
+                    self.ov.log("error", f"{modelo}: {motivo}")
+                    self.vetados[modelo] = time.time() + f.espera
+                    if f.todos:
+                        raise NoDisponible(motivo, hechos)
+                    if not f.cuota:
+                        rotos.add(modelo)
+            vuelven = [self.vetados.get(m, 0) for m in self.cfg["modelos"] if m not in rotos]
+            falta = max(0, min(vuelven) - time.time()) if vuelven else None
+            if falta is None or esperado + falta > self.cfg["espera_s"]:
+                raise NoDisponible(motivo, hechos)
+            esperado += falta + 0.5
+            self.ov.estado("pensando", f"Límite por minuto: sigo en {falta:.0f} s")
+            if self.cancel.wait(falta + 0.1):
+                raise Cancelado()
 
     def _tarea(self, modelo, contexto, hechos):
         msgs = [dict(m) for m in contexto]
