@@ -17,6 +17,8 @@ DEFECTO = {
         "piper": "es_ES-davefx-medium",
         "silencio_s": 0.9,      # pausa que da la frase por terminada
         "max_frase_s": 20,
+        "conversacion_s": 30,   # sigue escuchando este tiempo tras su última respuesta
+        "cancelar_eco": True,   # para poder cortarle hablando encima, sin auriculares
         "hablar_max": 400,      # caracteres que lee en alto; el resto, en el panel
     },
     "nube": {

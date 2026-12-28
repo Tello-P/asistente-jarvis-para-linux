@@ -25,6 +25,32 @@ def es_si(t):
     return bool(re.match(r"(si|vale|claro|adelante|hazlo|confirmo|confirmado|ok|okay|de acuerdo|dale)\b", t)) and not re.search(r"\bno\b", t)
 
 
+
+def es_no(t):
+    return bool(re.match(r"(no|nada|cancela\w*|mejor no|ni hablar|para|dejalo)\b", re.sub(r"[^\w\s]", "", normaliza(t)).strip()))
+
+
+CORTE = re.compile(r"\W*(?:(?:oye|hey|ey)\W+)?(?:jarvis\W+)?(para|parate|pares|stop|basta|espera|callate|calla|cancela|detente|dejalo|silencio|no)\b\W*")
+SOLO_CORTE = re.compile(r"\W*((jarvis|para|parate|stop|basta|espera|callate|calla|cancela|detente|dejalo|silencio|vale|ya)\b\W*)+")
+ADIOS = re.compile(r"\W*(?:(?:vale|ok|no|muchas)\W+)*(adios|gracias|nada mas|eso es todo|ya esta|hasta luego|duermete|descansa)(\W+(jarvis|gracias))*\W*")
+
+
+def corte(t):
+    """None si no pide parar; si no, el resto de la frase como nueva orden ('' si no hay)."""
+    m = CORTE.match(normaliza(t))
+    if not m:
+        return None
+    resto = t[m.end():].strip()
+    # «no, en el otro campo»: el no forma parte de la corrección
+    return "" if len(resto.split()) < 2 else t.strip() if m[1] == "no" else resto
+
+
+def es_eco(t, dicho):
+    """Jarvis oyéndose a sí mismo por los altavoces."""
+    a, b = (re.findall(r"\w+", normaliza(x)) for x in (t, dicho))
+    return len(a) >= 3 and sum(p in set(b) for p in a) / len(a) >= 0.7
+
+
 PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local|en privado)\b[\s,:.]*", re.I)
 
 
@@ -43,26 +69,123 @@ class Nucleo:
         self.local = Local(self.cfg["local"], self.h, self.mem, self.ov, self.cancel)
         self.nube = Nube(self.cfg["nube"], self.h, self.ov, self.cancel)
         self.claude = Claude(self.cfg["claude"], self.ov, self.cancel)
-        self.oido = self.voz = self.trans = None
+        self.abierta = False            # conversación en curso: no hace falta la palabra clave
+        self.vence = 0.0
+        self.cortado = False            # el usuario ha hablado encima de la respuesta
+        self.t_corte = 0.0
+        self.volumen = 0.0              # a qué volumen suele llegar la voz del usuario
+        self.frases = queue.Queue()
+        self.eco = self.oido = self.voz = self.trans = None
         if self.cfg["voz"]["activa"]:
-            from .voz import Oido, Transcriptor, Voz
-            self.voz = Voz(self.cfg["voz"])
+            from .voz import CancelaEco, Oido, Transcriptor, Voz
+            self.eco = CancelaEco()
+            self.sin_eco = self.cfg["voz"]["cancelar_eco"] and self.eco.activa()
+            if self.cfg["voz"]["cancelar_eco"] and not self.sin_eco:
+                print("Sin cancelación de eco: para cortarle mientras habla, di «hey Jarvis»", file=sys.stderr)
+            self.voz = Voz(self.cfg["voz"], CancelaEco.VOZ if self.sin_eco else None)
             self.trans = Transcriptor(self.cfg["voz"])
-            self.oido = Oido(self.cfg["voz"], self.despierta, self.oye)
+            self.oido = Oido(self.cfg["voz"], self, CancelaEco.MICRO if self.sin_eco else None)
 
     # ---- entrada ----
+    def atento(self):
+        return self.abierta or self.ocupado
+
+    def abre(self):
+        self.abierta = True
+        self.vence = time.time() + self.cfg["voz"]["conversacion_s"]
+        self.ov.estado("escuchando", "Te escucho…")
+
+    def cierra(self):
+        self.abierta = False
+        self.ov.estado("listo", "Di «hey Jarvis» para volver a hablar", ms=2500)
+
     def despierta(self):
         if self.ocupado:
             self.para()
-        self.ov.estado("escuchando", "Te escucho…")
+        self.abre()
         self.voz.pitido()
         self.precarga()
 
-    def oye(self, audio):
-        if audio is None:
-            self.ov.estado("listo", "No he oído nada", ms=2500)
-        else:
-            self.cola.put(audio)
+    def tic(self, hay_voz):
+        """Lo llama el oído continuamente: cierra la conversación si nadie habla."""
+        if self.ocupado or hay_voz or not self.frases.empty() or not self.cola.empty():
+            return
+        if self.abierta and time.time() > self.vence:
+            self.cierra()
+
+    def oye_voz(self, segundos, volumen):
+        """Alguien está hablando ahora mismo. Si Jarvis está dando su respuesta, se calla."""
+        if segundos >= 0.4 and self.fuerte(volumen) and self.voz.hablando and self.sin_eco and not self.confirmacion:
+            if not self.cortado:
+                self.ov.log("hace", "Me callo")
+            self.cortado, self.t_corte = True, time.time()
+            self.voz.calla()
+
+    def fuerte(self, volumen):
+        """Distingue al usuario del resto de eco. El cancelador tarda un par de segundos
+        en ajustarse cada vez que Jarvis empieza a hablar: ahí se exige más."""
+        ajustando = self.voz.hablando and time.time() - self.voz.desde < 2.5
+        return volumen >= max(0.002, (0.6 if ajustando else 0.25) * self.volumen)
+
+    def oye(self, audio, desde):
+        self.frases.put((audio, desde))
+
+    def transcribe(self):
+        while True:
+            audio, desde = self.frases.get()
+            try:
+                from .voz import nivel
+                v = nivel(audio)
+                if desde < self.fin_voz and self.t_corte < desde and not self.fuerte(v):
+                    continue
+                t = self.trans(audio)
+                if re.search(r"\w", t):
+                    if desde > self.fin_voz:
+                        self.volumen = 0.7 * self.volumen + 0.3 * v if self.volumen else v
+                    self.entiende(t, desde)
+            except Exception as e:
+                print("transcripción:", repr(e), file=sys.stderr, flush=True)
+
+    def entiende(self, t, desde):
+        """Decide qué hacer con una frase oída."""
+        if es_eco(t, self.voz.texto) and desde < self.fin_voz + 1:
+            return
+        c = self.confirmacion
+        if c:
+            # Solo vale lo dicho después de la pregunta.
+            if desde >= self.fin_voz - 0.3 and not self.voz.hablando and (es_si(t) or es_no(t)):
+                self.ov.log("oye", t)
+                c.put(es_si(t))
+            elif corte(t) is not None and not es_si(t):
+                self.ov.log("oye", t)
+                self.para()
+            return
+        if self.ocupado and not self.cortado:
+            resto = corte(t)
+            if resto is None:
+                self.ov.log("oye", f"{t}  (sigo con lo mío; di «para» para cortarme)")
+                return
+            self.ov.log("oye", t)
+            self.para()
+            self.abre()
+            if resto:
+                self.cola.put(resto)
+            return
+        self.cortado = False
+        if ADIOS.fullmatch(normaliza(t)):
+            self.ov.log("oye", t)
+            self.cierra()
+            return
+        self.abierta = True
+        if SOLO_CORTE.fullmatch(normaliza(t)):
+            self.ov.log("oye", t)       # ya se ha callado: no hay nada más que hacer
+            self.abre()
+            return
+        self.cola.put(t)
+
+    @property
+    def fin_voz(self):
+        return self.voz.fin if not self.voz.hablando else time.time()
 
     def precarga(self):
         if not self.nube.lista():       # con la nube activa no se gasta RAM en el modelo local
@@ -72,7 +195,6 @@ class Nucleo:
         if not self.oido:
             return "La voz está desactivada"
         self.despierta()
-        self.oido.pedir_frase(self.oye)
         return "Escuchando"
 
     def para(self):
@@ -88,8 +210,6 @@ class Nucleo:
         c = self.confirmacion
         if c:
             c.put(False)
-        if self.oido:
-            self.oido.aborta.set()
         if self.voz:
             self.voz.calla()
         self.h.mata()
@@ -110,29 +230,18 @@ class Nucleo:
         try:
             self.ov.log("hace", f"¿Permites esto? ({motivo})\n{detalle}")
             self.ov.estado("confirmar", "¿Lo hago? Di sí o no (o usa los atajos)")
-            if self.voz:
+            if self.voz and not self.cancel.is_set():
                 self.voz.decir(f"{motivo.capitalize()}. " + (f"{detalle}. " if len(detalle) < 90 else "Míralo en pantalla. ") + "¿Lo hago?")
-                if not self.cancel.is_set() and c.empty():
-                    self.ov.estado("confirmar", "¿Lo hago? Di sí o no (o usa los atajos)")
-                    self.oido.pedir_frase(lambda a: c.put(a) if a is not None else None)
-            fin = time.time() + self.cfg["seguridad"]["espera_s"]
-            while True:
-                try:
-                    r = c.get(timeout=max(0.1, fin - time.time()))
-                except queue.Empty:
-                    r = False
-                if self.cancel.is_set():
-                    raise Cancelado()
-                if not isinstance(r, bool):
-                    t = self.trans(r)
-                    self.ov.log("oye", t)
-                    r = es_si(t)
-                self.ov.log("hace", "Autorizado" if r else "No autorizado")
-                return r
+            try:
+                r = c.get(timeout=self.cfg["seguridad"]["espera_s"])
+            except queue.Empty:
+                r = False
+            if self.cancel.is_set():
+                raise Cancelado()
+            self.ov.log("hace", "Autorizado" if r else "No autorizado")
+            return r
         finally:
             self.confirmacion = None
-            if self.oido and not self.cancel.is_set():
-                self.oido.aborta.set()      # deja de grabar si se contestó con el teclado
 
     # ---- cerebro ----
     def procesa(self, texto):
@@ -175,14 +284,13 @@ class Nucleo:
                 t, respuesta = t
             r = ""
             try:
-                if not isinstance(t, str):
-                    self.ov.estado("pensando", "Transcribiendo…")
-                    t = self.trans(t)
-                r = self.procesa(t) if t else "No te he entendido."
+                r = self.procesa(t)
                 self.di(r)
                 self.ov.estado("listo", "Listo")
             except Cancelado:
                 r = "Parado."
+                if not PRIVADO.match(t):        # para entender «no, en el otro campo»
+                    self.mem.turno(t, "[El usuario me ha interrumpido antes de terminar]")
                 self.ov.log("hace", r)
                 self.ov.estado("listo", r, ms=2500)
             except ConnectionRefusedError:
@@ -196,7 +304,9 @@ class Nucleo:
                 self.ov.log("error", r[:300])
                 self.ov.estado("listo", "Error")
             finally:
-                self.ocupado = False
+                if self.abierta:
+                    self.abre()                 # empieza a contar el silencio
+                self.cortado = self.ocupado = False
                 if respuesta:
                     respuesta.put(r)
 
@@ -211,6 +321,8 @@ class Nucleo:
             return {"texto": self.escucha()}
         if op == "para":
             self.para()
+            if self.oido:
+                self.cierra()
             return {"texto": "Parado"}
         if op in ("si", "no"):
             c = self.confirmacion
@@ -256,8 +368,9 @@ class Nucleo:
         threading.Thread(target=self.trabaja, daemon=True).start()
         self.precarga()
         if self.oido:
+            threading.Thread(target=self.transcribe, daemon=True).start()
             self.oido.arranca()
-        signal.signal(signal.SIGTERM, lambda *_: (self.para(), SOCKET.unlink(missing_ok=True), os._exit(0)))
+        signal.signal(signal.SIGTERM, lambda *_: (self.para(), self.eco and self.eco.quita(), SOCKET.unlink(missing_ok=True), os._exit(0)))
         self.ov.estado("listo", "Jarvis en marcha" + (" · di «hey Jarvis»" if self.oido else ""), ms=4000)
         print("Jarvis en marcha", file=sys.stderr, flush=True)
         srv.serve_forever()

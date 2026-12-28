@@ -96,7 +96,8 @@ class Local:
         que Ollama reutilice la caché del prompt."""
         ult = self.mem.ultimos(4)
         msgs = [{"role": "system", "content": SISTEMA}]
-        msgs += [{"role": "user" if r == "usuario" else "assistant", "content": t[:300]} for _, r, t in ult]
+        msgs += [{"role": "user" if r == "usuario" else "assistant", "content": t[:300 if n < len(ult) - 2 else 1200]}
+                 for n, (_, r, t) in enumerate(ult)]
         rec = [f"- {f[3][:250]}" for f in self.mem.buscar(texto, 6, excluir={u[0] for u in ult}) if f[2] != "jarvis"]
         extra = f"[Ahora: {time.strftime('%d/%m/%Y %H:%M')}]"
         if rec:

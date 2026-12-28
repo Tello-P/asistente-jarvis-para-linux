@@ -35,7 +35,7 @@ def main():
             import numpy as np
             from .voz import Oido, Transcriptor, Voz
             t = time.time()
-            Oido(cfg["voz"], None, None)
+            Oido(cfg["voz"], None)
             v, tr = Voz(cfg["voz"]), Transcriptor(cfg["voz"])
             di(True, f"modelos cargados en {time.time() - t:.1f} s")
             t = time.time()

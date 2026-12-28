@@ -5,6 +5,8 @@
 # umbral = 0.35            # súbelo si se activa solo; bájalo si no te oye
 # whisper = "small"        # "base" = más rápido, se equivoca más
 # silencio_s = 0.9
+# conversacion_s = 30      # segundos con el micro abierto tras responder
+# cancelar_eco = true      # false si notas problemas de sonido
 # activa = true
 
 [nube]

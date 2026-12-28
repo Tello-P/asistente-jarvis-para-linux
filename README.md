@@ -29,6 +29,10 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 | «hey Jarvis» + orden | escucha y actúa (pronunciación inglesa) |
 | «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | instantáneo, sin modelo |
 | «recuerda que…», «olvida lo de…» | memoria permanente |
+| lo que quieras, sin repetir «hey Jarvis» | el micro sigue abierto hasta 30 s de silencio tras su respuesta |
+| hablarle encima mientras responde | se calla y te atiende |
+| «para», «espera», «no, en el otro campo» mientras trabaja | se detiene y hace la corrección |
+| «gracias», «eso es todo» | cierra el micro; vuelve a esperar «hey Jarvis» |
 | cualquier otra cosa | Gemini; de reserva, el modelo local |
 | «en local, …» | esa orden no va a la nube ni queda en el historial |
 | «pregunta a Claude…», «usa Claude para…» | lo resuelve Claude con tu cuenta |
@@ -55,6 +59,8 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 
 `~/.config/jarvis/config.toml`, y después `systemctl --user restart jarvis`.
 
+- Se corta solo al hablar: baja el volumen de los altavoces o usa auriculares. Si el sonido va mal, `cancelar_eco = false` (entonces, para cortarle mientras habla, di «hey Jarvis»).
+- Con el micro abierto, la tele o una conversación cercana puede tomarse por una orden: ciérralo con «gracias» o `$mod+F12`, o baja `conversacion_s`.
 - No te oye: baja `umbral` (0.2). Se activa solo: súbelo (0.6).
 - Chrome/Chromium: ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
 
