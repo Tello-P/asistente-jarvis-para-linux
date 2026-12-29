@@ -396,3 +396,20 @@ def test_silenciado_hasta_que_se_quite(n, tmp_path, monkeypatch):
     n.mira_avisos(0); assert not n.cola.empty()                         # los avisos sí suenan
     assert n.atiende({"op": "silencio"}) == {"texto": "Micro abierto"}
     assert not n.pausado() and not N.SILENCIO.exists()
+
+
+def test_un_no_suelto_no_cancela_la_tarea(n):
+    n.ocupado = True
+    for t in ("No", "No maravilla.", "No, no.", "Sigue"):
+        n.entiende(t, time.time()); assert not n.cancel.is_set() and n.cola.empty(), t
+    for t, resto in (("No, para", None), ("No, no, espera", None), ("Para", None), ("No, en el otro campo", "No, en el otro campo")):
+        n.cancel.clear(); n.entiende(t, time.time())
+        assert n.cancel.is_set() and (n.cola.empty() if resto is None else n.cola.get_nowait() == resto), t
+
+
+def test_sigue_aunque_solo_lo_oiga_uno(n):
+    from jarvis.voz import Dicho
+    n.abre(); n.entiende(Dicho("Sí, así.", "Sigue, sigue."), time.time())
+    assert n.cola.get_nowait() == "Sigue, sigue."
+    n.voz.pausada = True; n.voz.sigue = lambda: setattr(n.voz, "pausada", False)
+    n.entiende("Sigue, sigue", time.time()); assert not n.voz.pausada and n.cola.empty()

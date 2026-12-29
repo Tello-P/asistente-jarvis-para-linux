@@ -76,3 +76,39 @@ case "$*" in *"--model opus"*) echo '{r("Resuelto a fondo.")}';; *) echo '{r("ES
 def test_solo_escala_si_lo_pide_claramente():
     assert claude.ESCALA.search("ESCALAR") and claude.ESCALA.search("**ESCALAR**.")
     assert not claude.ESCALA.search("Para escalar la imagen usa el botón") and not claude.ESCALA.search("He puesto ESCALAR en el título y guardado.")
+
+
+def test_retoma_la_tarea_interrumpida(tmp_path, monkeypatch):
+    c = falso(tmp_path, monkeypatch)
+    (tmp_path / "claude-falso").write_text(f"""#!/bin/sh
+cat > "{tmp_path}/entrada"
+echo "$@" | tr '\\n' ' ' >> "{tmp_path}/usos"; echo >> "{tmp_path}/usos"
+case "$*" in
+*"--resume perdida"*) echo '{json.dumps({"type": "result", "result": "No conversation found", "is_error": True})}';;
+*--resume*) echo '{json.dumps({"type": "result", "result": "Terminado.", "is_error": False, "session_id": "s1"})}';;
+*) echo '{json.dumps({"type": "system", "session_id": "s1"})}'
+   echo '{json.dumps({"type": "assistant", "session_id": "s1", "message": {"content": [{"type": "tool_use", "name": "mcp__jarvis__abrir", "input": {"nombre": "krillion"}}]}})}'
+   [ -f "{tmp_path}/rapido" ] && echo '{json.dumps({"type": "result", "result": "Hecho.", "is_error": False, "session_id": "s2"})}' || exec sleep 20;;
+esac
+""")
+    usos = lambda: (tmp_path / "usos").read_text().strip().splitlines()[-1]
+
+    def corta():
+        while not c.pasos:
+            pass
+        c.cancel.set(); c.corta()
+    threading.Thread(target=corta).start()
+    try:
+        c.principal(CTX, "resuelve el juego"); assert False
+    except config.Cancelado:
+        pass
+    c.cancel.clear()
+    otro = Claude(c.cfg, c.ov, c.cancel)                    # tras reiniciar Jarvis también
+    assert otro.principal(CTX, "sigue") == "Terminado." and "--resume s1" in usos()
+    assert "se interrumpió" in (tmp_path / "entrada").read_text()
+    (tmp_path / "rapido").touch()
+    assert otro.principal(CTX, "abre spotify") == "Hecho." and "--resume" not in usos()     # ya acabada: tarea nueva
+    f = tmp_path / "claude/ultima.json"
+    f.write_text(json.dumps({**json.loads(f.read_text()), "sesion": "perdida"}))
+    assert otro.principal(CTX, "continúa con eso") == "Hecho." and "--resume" not in usos()
+    assert "krillion" in (tmp_path / "entrada").read_text()

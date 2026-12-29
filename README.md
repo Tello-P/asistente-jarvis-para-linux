@@ -40,6 +40,7 @@ No arranca con la sesión. Si lo quieres así, quita la `#` de la línea `exec` 
 | «recuérdame a las seis que…» | te avisa en voz alta; si estaba apagado, al encenderse |
 | «calla» / «sigue» | pausa la voz y la reanuda donde iba |
 | «para», «espera», «no, en el otro campo» | se detiene y hace la corrección |
+| «sigue», «continúa con…» (tras pararlo) | retoma la última tarea donde la dejó, sin empezar de nuevo |
 | «gracias», «eso es todo» | cierra el micro |
 | «modo charla» / «quita el modo charla» | igual que `$mod+F8` |
 | «apágate» | cierra Jarvis, no el PC |

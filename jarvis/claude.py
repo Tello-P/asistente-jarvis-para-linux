@@ -9,10 +9,12 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from .config import CARACTER, DATOS, Cancelado
-from .nube import NoDisponible
+from .nube import NoDisponible, nota
+from .politica import normaliza
 
 SISTEMA = """Eres Jarvis, asistente de voz en el PC del usuario (EndeavourOS, i3, X11). Hablas español.
 Resuelves la tarea controlando el PC con las herramientas mcp__jarvis__*. El usuario ve en pantalla cada «motivo»: breve y claro.
@@ -31,12 +33,19 @@ DECIDE = """
 ESCALA = re.compile(r"^\W*ESCALAR\b|\bESCALAR\W*$")
 RELEVO = "Sigue tú con mi última petición y termínala. Ten en cuenta lo que ya esté hecho en esta sesión; no lo repitas."
 
+# «sigue», «continúa con el juego», «termina lo de antes»
+SEGUIR = re.compile(r"\b(sigue|sigas|siga|seguir|continu\w+|retom\w+|reanud\w+|termina(lo|la)?|acaba(lo|la)?|lo de antes|lo anterior|(donde|lo que) (lo )?(ibas|estabas|dejaste))\b")
+RETOMA = """[Esta sesión es tu tarea anterior{como}. Si lo que dice ahora es que sigas o una corrección, retómala: mira cómo está la pantalla y continúa desde ahí hasta terminarla, sin repetir lo ya hecho ni volver a abrir nada. Si es otra cosa, haz solo esa.]
+
+"""
+
 
 class Claude:
     def __init__(self, cfg, ov, cancel):
         self.cfg, self.ov, self.cancel = cfg, ov, cancel
         self.token = None
         self.sesion = None
+        self.pasos = []                 # lo hecho en la tarea actual
         self.p = None
 
     def corta(self):
@@ -70,11 +79,38 @@ class Claude:
         """¿Es Claude el cerebro principal?"""
         return bool(self.cfg["activo"] and self.cfg["siempre"] and self.ejecutable())
 
-    def principal(self, contexto):
+    def _apunta(self, experto, acabada):
+        """Guarda por dónde va la tarea para poder retomarla, incluso tras reiniciar."""
+        if self.sesion:
+            f = DATOS / "claude/ultima.json"
+            f.touch(mode=0o600)
+            f.write_text(json.dumps({"sesion": self.sesion, "ts": time.time(), "experto": experto, "acabada": acabada, "pasos": self.pasos[-15:]}))
+
+    def pendiente(self, texto):
+        """La tarea anterior, si lo que dice el usuario parece referirse a ella."""
+        try:
+            u = json.loads((DATOS / "claude/ultima.json").read_text())
+            hace = time.time() - u["ts"]
+        except (OSError, ValueError, KeyError):
+            return None
+        pide = any(SEGUIR.search(normaliza(t)) for t in (texto, getattr(texto, "otra", "")))
+        return u if hace < (12 * 3600 if pide else 0 if u["acabada"] else 600) else None
+
+    def principal(self, contexto, texto=""):
         """Responde como cerebro principal. Lanza NoDisponible, con lo ya hecho, si no puede."""
         *antes, ultimo = contexto[1:]
         charla = "\n".join(f"{'Usuario' if m['role'] == 'user' else 'Jarvis'}: {m['content']}" for m in antes)
         tarea = (f"[Conversación reciente, solo como contexto:\n{charla}]\n\n" if charla else "") + ultimo["content"]
+        u = self.pendiente(texto)
+        if u:
+            self.sesion = u["sesion"]
+            self.ov.log("claude", "Retomo la tarea anterior")
+            try:
+                return self.responder(RETOMA.format(como="" if u["acabada"] else ", que se interrumpió sin terminar") + tarea, True, True, u["experto"])
+            except NoDisponible as e:
+                if e.hechos:
+                    raise
+                tarea += nota(u["pasos"])       # esa sesión ya no existe: al menos sabe qué hizo
         return self.responder(tarea, reserva=True)
 
     def responder(self, tarea, seguir=False, reserva=False, experto=False, hechos=()):
@@ -95,6 +131,9 @@ class Claude:
             env.pop("ANTHROPIC_API_KEY", None)
         self.ov.estado("claude", "Claude está pensando…")
         final, error, hechos = None, None, list(hechos)
+        self.pasos = hechos
+        if not seguir:
+            self.sesion = None
         errf = open(trabajo / "error.log", "w+")
         self.p = p = subprocess.Popen(self.orden(mcp, seguir, experto), cwd=trabajo, env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=errf, start_new_session=True)
@@ -108,6 +147,9 @@ class Claude:
                     e = json.loads(linea)
                 except ValueError:
                     continue
+                if e.get("session_id") and e["session_id"] != self.sesion:
+                    self.sesion = e["session_id"]
+                    self._apunta(experto, False)
                 if e.get("type") == "assistant":
                     for b in e["message"].get("content", []):
                         if b.get("type") == "text" and ESCALA.search(b.get("text") or ""):
@@ -119,7 +161,6 @@ class Claude:
                             hechos.append(f"{b['name'].removeprefix('mcp__jarvis__')} {json.dumps(args, ensure_ascii=False)[:200]}")
                     self.ov.estado("claude", "Claude está pensando…")
                 elif e.get("type") == "result":
-                    self.sesion = e.get("session_id")
                     final, error = e.get("result"), e.get("is_error")
             p.wait()
         except OSError as e:
@@ -128,6 +169,7 @@ class Claude:
             limite.cancel()
             self.token = None
             self.corta()
+            self._apunta(experto, bool(final and not error and not self.cancel.is_set()))
         if self.cancel.is_set():
             raise Cancelado()
         if final and not error:

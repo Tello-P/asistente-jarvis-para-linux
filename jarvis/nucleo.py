@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import claude as _claude, local as _local, rapidas
-from .claude import Claude
+from .claude import SEGUIR, Claude
 from .config import DATOS, ENTONACION, SOCKET, Cancelado, cargar, sin_animo
 from .escritorio import Escritorio, Overlay
 from .herramientas import Herramientas
@@ -46,8 +46,20 @@ def corte(t):
     if not m:
         return None
     resto = t[m.end():].strip()
+    if m[1] == "no" and (r := corte(resto)) is not None:
+        return r                    # «no, no, espera»
     # «no, en el otro campo»: el no forma parte de la corrección
     return "" if len(resto.split()) < 2 else t.strip() if m[1] == "no" else resto
+
+
+def no_suelto(t):
+    """«No» o «no maravilla»: casi siempre alguien hablando. Para pararlo a media tarea hace falta
+    «para», «espera»… o una corrección entera («no, en el otro campo»)."""
+    m = CORTE.match(normaliza(t))
+    if not m or m[1] != "no":
+        return False
+    resto = t[m.end():]
+    return no_suelto(resto) or (corte(resto) is None and len(resto.split()) < 3)
 
 
 def es_eco(t, dicho):
@@ -73,7 +85,7 @@ PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local
 
 
 EN_PAUSA = ("pausa", "En pausa · di «sigue»")
-SIGUE = re.compile(r"(oye |hey |ey )?(jarvis )?(ya )?(puedes )?(sigue|seguir|continua|continuar|reanuda|reanudar)( hablando| leyendo)?( jarvis)?( por favor)?")
+SIGUE = re.compile(r"(oye |hey |ey )?(jarvis )?(ya )?(puedes )?((sigue|seguir|continua|continuar|reanuda|reanudar) ?)+( ?hablando| leyendo)?( jarvis)?( por favor)?")
 
 CALLA = re.compile(r"(oye |hey |ey )?(jarvis )?((calla|callate|silencio|pausa) ?)+(un momento|un segundo|un poco)?( ?jarvis)?( por favor)?")
 
@@ -333,6 +345,8 @@ class Nucleo:
             t, otra = str(otra), ""     # con que uno de los dos haya oído «para», para
         if es_eco(t, self.voz.texto) and desde < self.fin_voz + 1:
             return
+        if otra and len(palabras(t).split()) <= 4 and SEGUIR.search(normaliza(otra)) and not SEGUIR.search(normaliza(t)):
+            t, otra = str(otra), str(t)     # «Sí, así» / «Sigue, sigue»
         if self.voz.pausada and SIGUE.fullmatch(palabras(t)):
             self.ov.log("oye", t)
             self.reanuda()
@@ -357,7 +371,7 @@ class Nucleo:
             self.dudando = False
             self.voz.calla()
         if self.ocupado and not self.cortado:
-            resto = corte(t)
+            resto = None if no_suelto(t) else corte(t)
             if resto is None:
                 self.ov.log("oye", f"{t}  (sigo con lo mío; di «para» para cortarme)")
                 return
@@ -490,7 +504,7 @@ class Nucleo:
         hechos = []
         if self.claude.lista():
             try:
-                return self.claude.principal(self.local.contexto(texto))
+                return self.claude.principal(self.local.contexto(texto), texto)
             except NoDisponible as e:
                 hechos = e.hechos
                 self.ov.log("piensa", f"Claude no disponible ({e}). Sigo con la reserva.")
@@ -554,7 +568,8 @@ class Nucleo:
             except Cancelado:
                 r = "Parado."
                 if isinstance(t, str) and not PRIVADO.match(t):        # para entender «no, en el otro campo»
-                    self.mem.turno(t, "[El usuario me ha interrumpido antes de terminar]")
+                    pasos = "; ".join(x[:80] for x in self.claude.pasos[-6:])
+                    self.mem.turno(t, "[El usuario me ha interrumpido antes de terminar" + (f". Últimos pasos hechos: {pasos}" if pasos else "") + "]")
                 self.ov.log("hace", r)
                 self.ov.estado("listo", r, ms=2500)
             except ConnectionRefusedError:
