@@ -5,13 +5,14 @@ import queue
 import re
 import signal
 import socketserver
+import subprocess
 import sys
 import threading
 import time
 
 from . import rapidas
 from .claude import Claude
-from .config import DATOS, SOCKET, Cancelado, cargar
+from .config import DATOS, SOCKET, Cancelado, cargar, sin_animo
 from .escritorio import Escritorio, Overlay
 from .herramientas import Herramientas
 from .local import Local
@@ -67,6 +68,44 @@ def inacabada(t):
 PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local|en privado)\b[\s,:.]*", re.I)
 
 
+EN_PAUSA = ("pausa", "En pausa · di «sigue»")
+SIGUE = re.compile(r"(oye |hey |ey )?(jarvis )?(ya )?(puedes )?(sigue|seguir|continua|continuar|reanuda|reanudar)( hablando| leyendo)?( jarvis)?( por favor)?")
+
+CALLA = re.compile(r"(oye |hey |ey )?(jarvis )?((calla|callate|silencio|pausa) ?)+(un momento|un segundo|un poco)?( ?jarvis)?( por favor)?")
+
+# «Jarvis» o «Claude» al principio de la frase, tal como los suele escribir el transcriptor.
+NOMBRE = re.compile(r"\W*(?:(?:oye|hey|ey|hola|eh|y|e|el|hay|ay|ok)\W+)?(?:[jyh]ar[vb]i[sz]?|charvis|claude?|clod|cloud|clot)\b\W*")
+
+
+def sin_nombre(t):
+    """Lo que sigue al nombre («» si solo lo ha llamado) o None si la frase no empieza llamándolo."""
+    m = NOMBRE.match(normaliza(t))
+    if not m:
+        return None
+    while m2 := NOMBRE.match(normaliza(t[m.end():])):       # «Jarvis, Jarvis…»
+        t, m = t[m.end():], m2
+    return t[m.end():].strip()
+
+
+def palabras(t):
+    return " ".join(re.findall(r"\w+", normaliza(t)))
+
+class Aviso:
+    """Recordatorio que ya toca, en la misma cola que las órdenes para no pisar a nadie."""
+    def __init__(self, id, texto, cuando, repetir=""):
+        self.id, self.texto, self.cuando = id, texto, cuando
+
+    def frase(self):
+        t = self.texto.rstrip(". ")
+        if self.cuando is None:
+            return f"Señor, me pidió que al encenderme le recordara esto: {t}."
+        if time.time() - self.cuando < 180:
+            return f"Disculpe, señor. Me pidió que le recordara esto: {t}."
+        l, h = time.localtime(self.cuando), time.localtime()
+        dia = "" if l[:3] == h[:3] else time.strftime(" del %-d/%-m", l)
+        return f"Señor, tenía un aviso para las {time.strftime('%-H:%M', l)}{dia} y no pude dárselo a tiempo: {t}."
+
+
 class Nucleo:
     def __init__(self):
         self.cfg = cargar()
@@ -84,6 +123,7 @@ class Nucleo:
         self.claude = Claude(self.cfg["claude"], self.ov, self.cancel)
         self.abierta = False            # conversación en curso: no hace falta la palabra clave
         self.vence = 0.0
+        self.pausa = 0.0                # hasta cuándo no escucha (lo usa `jarvis entrena`)
         self.cortado = False            # el usuario ha hablado encima de la respuesta
         self.t_corte = 0.0
         self.volumen = 0.0              # a qué volumen suele llegar la voz del usuario
@@ -101,6 +141,30 @@ class Nucleo:
             self.oido = Oido(self.cfg["voz"], self, CancelaEco.MICRO if self.sin_eco else None)
 
     # ---- entrada ----
+    falsa = False                   # en esta respuesta ya se ha callado una vez por un ruido
+    dudando = False                 # se ha callado porque alguien hablaba y aún no sabe qué quiere
+
+    def pon_pausa(self, v):
+        """Pausa o reanuda la voz y cambia el botón del panel."""
+        self.dudando = self.cortado = False
+        if self.voz:
+            if v:
+                self.voz.pausa()
+                self.ov.estado(*EN_PAUSA)
+            else:
+                self.voz.sigue()
+            self.ov("pausado", valor=v)
+
+    def reanuda(self):
+        if not (self.voz and self.voz.pausada):
+            return False
+        self.pon_pausa(False)
+        self.ov.estado(*(("hablando", "Hablando") if self.voz.activa else ("pensando", "Pensando…")))
+        return True
+
+    def pausado(self):
+        return time.time() < self.pausa
+
     def atento(self):
         return self.abierta or self.ocupado
 
@@ -122,6 +186,10 @@ class Nucleo:
 
     def tic(self, hay_voz):
         """Lo llama el oído continuamente: cierra la conversación si nadie habla."""
+        if self.dudando and not hay_voz and self.frases.empty() and time.time() > max(self.t_corte + 1.2, self.t_medias):
+            self.cortado = False        # era un ruido: sigue donde iba y, en esta respuesta, ya solo para si entiende que se lo piden
+            self.falsa = True
+            self.reanuda()
         if self.ocupado or hay_voz or not self.frases.empty() or not self.cola.empty():
             return
         if self.a_medias:
@@ -134,27 +202,56 @@ class Nucleo:
 
     def oye_voz(self, segundos, volumen):
         """Alguien está hablando ahora mismo. Si Jarvis está dando su respuesta, se calla."""
-        if segundos >= 0.4 and self.fuerte(volumen) and self.voz.hablando and self.sin_eco and not self.confirmacion:
+        # Recién empieza a hablar, el cancelador aún deja pasar su propia voz: ahí solo vale lo que
+        # se entienda («calla», «para»), que llega por `entiende`.
+        if time.time() - self.voz.desde < 3:
+            return
+        if segundos >= 0.4 and self.fuerte(volumen) and self.voz.hablando and self.sin_eco and not self.confirmacion and not self.falsa:
             if not self.cortado:
                 self.ov.log("hace", "Me callo")
             self.cortado, self.t_corte = True, time.time()
-            self.voz.calla()
+            self.dudando = True         # según lo que diga: pausa, orden nueva o nada
+            self.voz.pausa()
 
     def fuerte(self, volumen):
         """Distingue al usuario del resto de eco. El cancelador tarda un par de segundos
         en ajustarse cada vez que Jarvis empieza a hablar: ahí se exige más."""
         ajustando = self.voz.hablando and time.time() - self.voz.desde < 2.5
+        if not self.volumen:            # aún no conoce la voz del usuario
+            return volumen >= 0.03
         return volumen >= max(0.002, (0.6 if ajustando else 0.25) * self.volumen)
 
     def oye(self, audio, desde):
         self.t_medias = max(self.t_medias, time.time() + 5)       # da tiempo a transcribir la continuación
         self.frases.put((audio, desde))
 
+    def oye_dormido(self, audio):
+        """Alguien ha hablado sin la palabra clave: se mira si empieza por «Jarvis» o «Claude»."""
+        if self.frases.qsize() < 2:             # con la tele puesta no se acumula trabajo
+            self.frases.put((audio, None))
+
+    def llamado(self, audio):
+        """No guarda ni muestra lo oído si no lo han llamado."""
+        t = self.trans(audio[:40000])           # 2,5 s bastan para el nombre
+        if sin_nombre(t) is None or self.atento() or self.pausado():
+            return
+        if len(audio) > 40000:
+            t = self.trans(audio)
+        resto = sin_nombre(t) or ""
+        self.despierta()
+        if len(resto.split()) >= 2:
+            self.entiende(resto, time.time())
+
     def transcribe(self):
         while True:
             audio, desde = self.frases.get()
             try:
                 from .voz import nivel
+                if desde is None:
+                    if not self.abierta:
+                        self.llamado(audio)
+                        continue
+                    desde = time.time()         # ha seguido hablando mientras se despertaba
                 v = nivel(audio)
                 if desde < self.fin_voz and self.t_corte < desde and not self.fuerte(v):
                     continue
@@ -163,6 +260,8 @@ class Nucleo:
                     if desde > self.fin_voz:
                         self.volumen = 0.7 * self.volumen + 0.3 * v if self.volumen else v
                     self.entiende(t, desde)
+                else:
+                    self.t_medias = 0.0         # no era voz: no hace falta esperar más
             except Exception as e:
                 print("transcripción:", repr(e), file=sys.stderr, flush=True)
 
@@ -170,16 +269,29 @@ class Nucleo:
         """Decide qué hacer con una frase oída."""
         if es_eco(t, self.voz.texto) and desde < self.fin_voz + 1:
             return
+        if self.voz.pausada and SIGUE.fullmatch(palabras(t)):
+            self.ov.log("oye", t)
+            self.reanuda()
+            return
         c = self.confirmacion
         if c:
             # Solo vale lo dicho después de la pregunta.
             if desde >= self.fin_voz - 0.3 and not self.voz.hablando and (es_si(t) or es_no(t)):
                 self.ov.log("oye", t)
                 c.put(es_si(t))
+                if self.voz.pausada:
+                    self.voz.calla()
             elif corte(t) is not None and not es_si(t):
                 self.ov.log("oye", t)
                 self.para()
             return
+        if self.ocupado and CALLA.fullmatch(palabras(t)):
+            self.ov.log("oye", t)
+            self.pon_pausa(True)        # se queda esperando a «sigue»
+            return
+        if self.dudando:                # ha dicho otra cosa: la respuesta a medias se deja
+            self.dudando = False
+            self.voz.calla()
         if self.ocupado and not self.cortado:
             resto = corte(t)
             if resto is None:
@@ -227,7 +339,7 @@ class Nucleo:
 
     def para(self):
         """Parada de emergencia. Se puede llamar desde cualquier hilo."""
-        self.a_medias = ""
+        self.a_medias, self.dudando = "", False
         self.cancel.set()
         while not self.cola.empty():
             try:
@@ -250,11 +362,12 @@ class Nucleo:
         if texto:
             self.ov.log("dice", texto)
             if self.voz and not self.cancel.is_set():
-                self.ov.estado("hablando", "Hablando")
+                self.ov.estado(*(EN_PAUSA if self.voz.pausada else ("hablando", "Hablando")))
                 self.voz.decir(texto)
 
     def confirmar(self, motivo, detalle):
         """Pregunta por voz y pantalla. Sin un sí claro, es que no."""
+        self.pon_pausa(False)               # la pregunta tiene que oírse
         c = self.confirmacion = queue.Queue()
         try:
             self.ov.log("hace", f"¿Permites esto? ({motivo})\n{detalle}")
@@ -291,7 +404,7 @@ class Nucleo:
             if r is None:
                 r = self.piensa(texto)
         if r:
-            self.mem.turno(texto, r)
+            self.mem.turno(texto, sin_animo(r))
         return r
 
     def piensa(self, texto):
@@ -312,22 +425,56 @@ class Nucleo:
             self.ov.log("piensa", f"Nube no disponible ({e}). Sigo con el modelo local, más lento.")
             return self.local.responder(texto, nota(hechos + e.hechos))
 
+    def vigila_avisos(self):
+        arranque = time.time()
+        while True:
+            try:
+                self.mira_avisos(arranque)
+            except Exception as e:
+                print("avisos:", repr(e), file=sys.stderr, flush=True)
+            time.sleep(3)
+
+    def mira_avisos(self, arranque):
+        hablando = self.oido and self.oido.seg.segundos
+        if self.ocupado or hablando or self.a_medias or self.pausado() or not self.cola.empty() or not self.frases.empty():
+            return                      # no interrumpe: lo dice en cuanto haya un hueco
+        a = self.mem.aviso_pendiente(arranque)
+        if a:
+            self.cola.put(Aviso(*a))
+
+    def avisa(self, a):
+        t = a.frase()
+        try:
+            subprocess.run(["notify-send", "-u", "critical", "-a", "Jarvis", "Jarvis", a.texto], timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass                        # sin notificaciones queda la voz y el panel
+        self.mem.guardar(t, "turno", "jarvis")      # para entender «recuérdamelo en diez minutos»
+        try:
+            self.di(t)
+        finally:
+            self.mem.aviso_dado(a.id)
+        if self.oido:
+            self.abierta = True         # puede contestar sin decir el nombre
+        return ""
+
     def trabaja(self):
         while True:
             t = self.cola.get()
             self.ocupado = True
             self.cancel.clear()
+            self.pon_pausa(False)
+            self.falsa = False
             respuesta = None
             if isinstance(t, tuple):
                 t, respuesta = t
             r = ""
             try:
-                r = self.procesa(t)
+                r = self.avisa(t) if isinstance(t, Aviso) else self.procesa(t)
                 self.di(r)
                 self.ov.estado("listo", "Listo")
             except Cancelado:
                 r = "Parado."
-                if not PRIVADO.match(t):        # para entender «no, en el otro campo»
+                if isinstance(t, str) and not PRIVADO.match(t):        # para entender «no, en el otro campo»
                     self.mem.turno(t, "[El usuario me ha interrumpido antes de terminar]")
                 self.ov.log("hace", r)
                 self.ov.estado("listo", r, ms=2500)
@@ -346,12 +493,14 @@ class Nucleo:
                     self.abre()                 # empieza a contar el silencio
                 self.cortado = self.ocupado = False
                 if respuesta:
-                    respuesta.put(r)
+                    respuesta.put(sin_animo(r))
 
     # ---- control ----
     def atiende(self, m):
         op = m.get("op")
         if op == "di":
+            if self.voz and self.voz.pausada:
+                self.para()             # una orden nueva sustituye a lo que estaba en pausa
             q = queue.Queue()
             self.cola.put((m["texto"], q))
             return {"texto": q.get()}
@@ -362,11 +511,27 @@ class Nucleo:
             if self.oido:
                 self.cierra()
             return {"texto": "Parado"}
+        if op == "calla":           # pausa solo la voz: la tarea sigue
+            if not (self.voz and self.ocupado):
+                return {"texto": "No estoy diciendo nada"}
+            self.pon_pausa(True)
+            return {"texto": "En pausa"}
+        if op == "sigue":
+            return {"texto": "Sigo" if self.reanuda() else "No estaba en pausa"}
+        if op == "cierra":          # salida limpia: systemd no lo vuelve a abrir
+            threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+            return {"texto": "Cerrando"}
         if op in ("si", "no"):
             c = self.confirmacion
             if c:
                 c.put(op == "si")
+                if self.voz and self.voz.pausada:
+                    self.voz.calla()        # ya ha respondido: no hace falta acabar la pregunta
             return {"texto": "Recibido" if c else "No hay nada que confirmar"}
+        if op == "pausa":
+            self.pausa = time.time() + min(600, float(m["texto"]))
+            self.cierra()
+            return {"texto": "En pausa"}
         if op == "estado":
             return {"texto": "ocupado" if self.ocupado else "en espera"}
         if op == "herramientas":
@@ -404,6 +569,7 @@ class Nucleo:
         srv = Servidor(str(SOCKET), Manejador)
         os.umask(viejo)
         threading.Thread(target=self.trabaja, daemon=True).start()
+        threading.Thread(target=self.vigila_avisos, daemon=True).start()
         self.precarga()
         if self.oido:
             threading.Thread(target=self.transcribe, daemon=True).start()

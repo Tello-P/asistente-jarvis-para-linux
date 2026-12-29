@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import DATOS
+from .config import sin_animo, DATOS
 
 HZ, TROZO = 16000, 1280      # 80 ms, lo que pide openWakeWord
 
@@ -38,6 +38,16 @@ class CancelaEco:
         r = subprocess.run(["pactl", *a], capture_output=True, text=True, timeout=8)
         return r.stdout.strip() if r.returncode == 0 else None
 
+    @staticmethod
+    def _bloque(n):
+        """Tamaño de bloque de PipeWire (0 = automático). El filtro trabaja de 480 en 480 muestras: en
+        automático la tarjeta va a 256 y no llega a tiempo, y con más de 480 el filtro deja huecos. Las dos
+        cosas se oyen como una voz entrecortada."""
+        try:
+            subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", str(n)], capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass                    # PulseAudio clásico: no hace falta
+
     def activa(self):
         """True si queda funcionando. Sin él, Jarvis se oye a sí mismo por los altavoces."""
         try:
@@ -54,6 +64,7 @@ class CancelaEco:
                                       f"source_name={self.MICRO}", f"sink_name={self.VOZ}", *maestro, *ganancia)
             if not self.modulo:
                 return False
+            self._bloque(480)
             time.sleep(0.5)
             # Que el resto de programas siga usando los dispositivos de siempre.
             for tipo, nombre in zip(("source", "sink"), antes):
@@ -66,6 +77,7 @@ class CancelaEco:
     def quita(self):
         if self.modulo:
             self._pactl("unload-module", self.modulo)
+            self._bloque(0)
             self.modulo = None
 
 
@@ -104,10 +116,11 @@ class Segmentador:
         frase = np.concatenate(self.trozos).astype(np.float32) / 32768
         self.reinicia()
         return frase
-class Espanol:
-    """«Hey Jarvis» con acento español: red pequeña sobre las características que ya calcula openWakeWord."""
-    def __init__(self, ruta=Path(__file__).with_name("hey_jarvis_es.npz")):
+class Detector:
+    """Palabra clave propia: red pequeña sobre las características que ya calcula openWakeWord."""
+    def __init__(self, ruta, umbral=None):
         with np.load(ruta) as d:
+            self.umbral = float(d["umbral"]) if umbral is None else umbral
             self.mu, self.sd, self.w1, self.b1, self.w2, self.b2 = (d[k] for k in ("mu", "sd", "w1", "b1", "w2", "b2"))
 
     def __call__(self, rasgos):
@@ -121,7 +134,7 @@ class Oido:
     """Hilo que siempre lee el micro. Dormido solo busca la palabra clave; con la
     conversación abierta o Jarvis trabajando, entrega cada frase que oye.
 
-    `n` es el núcleo: atento(), ocupado, despierta(), oye_voz(segundos, volumen), oye(audio, desde), tic(hay_voz)."""
+    `n` es el núcleo: pausado(), atento(), ocupado, despierta(), oye_voz(segundos, volumen), oye(audio, desde), tic(hay_voz)."""
     def __init__(self, cfg, n, micro=None):
         from openwakeword.model import Model
         self.cfg, self.n, self.micro = cfg, n, micro
@@ -129,19 +142,27 @@ class Oido:
                           melspec_model_path=str(DATOS / "oww/melspectrogram.onnx"),
                           embedding_model_path=str(DATOS / "oww/embedding_model.onnx"))
         self.seg = Segmentador(cfg)
-        self.es = Espanol() if cfg["espanol"] else None
+        aqui = Path(__file__).parent
+        self.propios = {}
+        if cfg["espanol"]:
+            self.propios["jarvis"] = Detector(aqui / "hey_jarvis_es.npz", cfg["umbral_es"])
+        if cfg["hey_claude"]:
+            self.propios["claude"] = Detector(aqui / "hey_claude_es.npz", cfg["umbral_claude"])
+        if cfg["mi_voz"] and (DATOS / "mi_voz.npz").exists():      # lo crea `jarvis entrena`
+            self.propios["tu voz"] = Detector(DATOS / "mi_voz.npz")
         self.p = None
 
     def arranca(self):
         threading.Thread(target=self._bucle, daemon=True).start()
 
     def parecido(self, x):
-        """(inglés, español) para este trozo de audio."""
-        en = float(max(self.wake.predict(x).values()))
-        return en, self.es(self.wake.preprocessor.get_features(16)) if self.es else 0.0
+        """Puntuación 0..1 de cada detector para este trozo de audio."""
+        p = {"inglés": float(max(self.wake.predict(x).values()))}
+        rasgos = self.wake.preprocessor.get_features(16)
+        return {**p, **{k: d(rasgos) for k, d in self.propios.items()}}
 
-    def despierta(self, en, es):
-        return en >= self.cfg["umbral"] or es >= self.cfg["umbral_es"]
+    def despierta(self, p):
+        return any(v >= (self.cfg["umbral"] if k == "inglés" else self.propios[k].umbral) for k, v in p.items())
 
     def _lee(self):
         while True:
@@ -164,13 +185,20 @@ class Oido:
                 time.sleep(1)
 
     def _paso(self, x):
-        if self.despierta(*self.parecido(x)):
+        if self.n.pausado():
+            self.seg.reinicia()
+            return
+        if self.despierta(self.parecido(x)):
             self.wake.reset()
             self.seg.reinicia()     # «hey Jarvis» no forma parte de la orden
             self.n.despierta()
             return
         if not self.n.atento():
-            if self.seg.trozos:
+            if self.cfg["solo_nombre"]:
+                frase = self.seg.mete(x, 0.45)
+                if frase is not None:
+                    self.n.oye_dormido(frase)
+            elif self.seg.trozos:
                 self.seg.reinicia()
             return
         # Para cortarle basta una pausa breve; una orden puede llevar pausas.
@@ -185,22 +213,24 @@ class Oido:
 def prueba_micro(cfg):
     """Muestra en vivo cuánto se parece lo que dices a la palabra clave."""
     o = Oido(cfg, None)
-    print(f"Di «hey Jarvis». Se activa desde {cfg['umbral']} en inglés o {cfg['umbral_es']} en español. Ctrl+C para salir.")
-    en, es, n = 0.0, 0.0, 0
+    print(f"Di «hey Jarvis» o «hey Claude». Ctrl+C para salir.")
+    print("Se activa desde:", "  ".join([f"inglés {cfg['umbral']}"] + [f"{k} {d.umbral:.2f}" for k, d in o.propios.items()]))
+    maximo, n = {}, 0
     try:
         while True:
             x = o._lee()
-            a, b = o.parecido(x)
-            en, es, n = max(en, a), max(es, b), n + 1
+            maximo, n = {k: max(v, maximo.get(k, 0)) for k, v in o.parecido(x).items()}, n + 1
             if n % 12 == 0:
-                print(f"volumen {int(abs(x.astype(int)).max()):5}  inglés {en:.2f}  español {es:.2f} {'ACTIVADO' if o.despierta(en, es) else ''}", flush=True)
-                en = es = 0.0
+                print(f"volumen {int(abs(x.astype(int)).max()):5}  {'  '.join(f'{k} {v:.2f}' for k, v in maximo.items())} {'ACTIVADO' if o.despierta(maximo) else ''}", flush=True)
+                maximo = {}
     except KeyboardInterrupt:
         o.p.kill()
 
 
 # Lo que Whisper se inventa cuando solo hay ruido.
 INVENTADO = re.compile(r"\W*(¡?suscr[ií]b\w+|subt[ií]tulos|gracias por ver|amara\.org|m[uú]sica\W*$)", re.I)
+
+REPETIDO = re.compile(r"\b(\w+)(?:\W+\1\b){5,}", re.I)      # «9, 9, 9, 9, 9, 9»: ruido, no voz
 
 
 class Transcriptor:
@@ -213,7 +243,7 @@ class Transcriptor:
         segs, _ = self.m.transcribe(audio, language="es", beam_size=2, hotwords="Jarvis, Claude, Firefox",
                                     condition_on_previous_text=False, without_timestamps=True)
         return " ".join(s.text.strip() for s in segs
-                        if not (s.no_speech_prob > 0.5 and s.avg_logprob < -0.6) and not INVENTADO.match(s.text)).strip()
+                        if not (s.no_speech_prob > 0.5 and s.avg_logprob < -0.6) and not INVENTADO.match(s.text) and not REPETIDO.search(s.text)).strip()
 
 
 class Voz:
@@ -225,9 +255,22 @@ class Voz:
         self.desde = 0.0            # cuándo empezó a hablar
         self.fin = 0.0              # cuándo terminó de hablar
         self.texto = ""             # lo último que ha dicho, para reconocer su propio eco
-        self.v = PiperVoice.load(str(DATOS / "voces" / f"{cfg['piper']}.onnx"))
+        self.v = None
+        if cfg["voz_muestra"]:
+            from .clon import VozClonada
+            try:
+                self.v = VozClonada(cfg["voz_python"], cfg["voz_muestra"], cfg["voz_velocidad"], cfg["voz_modelo"], cfg["voz_pausa"],
+                                     cfg["voz_animos"], DATOS / "voces/estados")
+            except OSError as e:
+                print("voz:", e, "· uso la normal", flush=True)
+        self.ajustes = []
+        if not self.v:
+            self.v = PiperVoice.load(str(DATOS / "voces" / f"{cfg['piper']}.onnx"))
+            if self.v.config.num_speakers > 1:
+                from piper_tts import SynthesisConfig
+                self.ajustes = [SynthesisConfig(speaker_id=cfg["piper_hablante"])]
         self.p = None
-        self.callado = False
+        self.callado = self.pausada = self.activa = False
 
     def limpia(self, t):
         t = re.sub(r"```.*?```", " ", t, flags=re.S)
@@ -238,29 +281,73 @@ class Voz:
         return t.strip()
 
     def decir(self, texto):
-        """Bloquea hasta terminar; `calla` lo corta."""
+        """Bloquea hasta terminar; `calla` lo corta y `pausa` lo deja esperando a `sigue`."""
         self.callado = False
         texto = self.limpia(texto)
         if not texto:
             return
-        self.texto, self.desde, self.hablando = texto, time.time(), True
+        self.texto, self.activa = sin_animo(texto), True
+        if not getattr(self.v, "animos", None):
+            texto = self.texto
+        frases, audio, pos = iter(self.v.synthesize(texto, *self.ajustes)), bytearray(), 0
         try:
-            for c in self.v.synthesize(texto):
-                if self.callado:
+            while not self.callado:
+                if self.pausada:
+                    time.sleep(0.05)
+                    continue
+                acabado, pos = self._suena(frases, audio, pos)
+                if acabado:
                     break
-                if not self.p:
-                    self.p = subprocess.Popen(["pacat", f"--rate={c.sample_rate}", "--channels=1", "--format=s16le",
-                                               "--client-name=jarvis", *self.salida], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                self.p.stdin.write(c.audio_int16_bytes)
-            if self.p and not self.callado:
-                self.p.stdin.close()
-                self.p.wait(timeout=60)
-        except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
-            pass
         finally:
+            if hasattr(frases, "close"):
+                frases.close()          # deja de generar lo que ya no se va a oír
             self.calla()
             self.p = None
+            self.activa = False
+
+    def _suena(self, frases, audio, pos):
+        """Reproduce desde `pos` hasta el final, una pausa o un corte. Devuelve (acabado, por dónde va)."""
+        p, enviado, hz, t0 = None, pos, self.v.config.sample_rate, time.time()
+        self.desde, self.hablando = t0, True
+        try:
+            while not (self.callado or self.pausada):
+                if enviado >= len(audio):
+                    c = next(frases, None)
+                    if c is None:
+                        if p:
+                            p.stdin.close()
+                            p.wait(timeout=60)
+                        if not self.pausada:
+                            return True, len(audio)
+                        break
+                    audio += c.audio_int16_bytes
+                    continue
+                if not p:
+                    p = self.p = subprocess.Popen(["pacat", f"--rate={hz}", "--channels=1", "--format=s16le",
+                                                   "--client-name=jarvis", *self.salida], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    t0 = time.time()
+                trozo = bytes(audio[enviado:enviado + 4096])
+                p.stdin.write(trozo)
+                enviado += len(trozo)       # puede ser menor: aún se está generando el resto
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            if not self.pausada:
+                return True, pos
+        finally:
+            if p and p.poll() is None:
+                p.kill()
             self.fin, self.hablando = time.time(), False
+        # Lo enviado va por delante de lo que ha sonado: se calcula por tiempo y se repite un poco.
+        sonado = max(0, int((time.time() - t0 - 0.6) * hz)) * 2 if p else 0
+        return False, min(pos + sonado, len(audio))
+
+    def pausa(self):
+        self.pausada = True
+        p = self.p
+        if p and p.poll() is None:
+            p.kill()
+
+    def sigue(self):
+        self.pausada = False
 
     def calla(self):
         self.callado = True

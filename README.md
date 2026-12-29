@@ -28,7 +28,7 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 
 | Di | Qué pasa |
 |---|---|
-| «hey Jarvis» + orden | escucha y actúa (vale con acento español o inglés) |
+| «hey Jarvis» o «hey Claude» + orden | escucha y actúa (vale con acento español o inglés) |
 | «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | instantáneo, sin modelo |
 | «recuerda que…», «olvida lo de…» | memoria permanente |
 | lo que quieras, sin repetir «hey Jarvis» | el micro sigue abierto hasta 30 s de silencio tras su respuesta |
@@ -64,6 +64,11 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 - Se corta solo al hablar: baja el volumen de los altavoces o usa auriculares. Si el sonido va mal, `cancelar_eco = false` (entonces, para cortarle mientras habla, di «hey Jarvis»).
 - Con el micro abierto, la tele o una conversación cercana puede tomarse por una orden: ciérralo con «gracias» o `$mod+F12`, o baja `conversacion_s`.
 - Otro micro que no sea el predeterminado: arranca Jarvis con la variable `PULSE_SOURCE` (nombres: `pactl list short sources`).
+- «Recuérdame a las seis que llame a casa» o «avísame cuando te encienda de…»: lo dice en voz alta a su hora y, si estaba apagado, al encenderse. `jarvis avisos` los lista.
+- El panel tiene dos botones: **Callar** pausa la voz sin parar la tarea (se convierte en **Seguir**; también vale decir «calla» y «sigue») y **Cerrar** apaga Jarvis (`systemctl --user start jarvis` lo abre). También valen `jarvis calla`, `jarvis sigue` y `jarvis cierra`.
+- También se despierta con «Jarvis» o «Claude» a secas, incluso seguido de la orden («Jarvis, abre Firefox»). Para eso transcribe en tu PC lo que se habla cerca, sin guardarlo; `solo_nombre = false` lo quita.
+- `voz_muestra` hace que hable imitando una grabación. Usa solo voces que tengas permiso para imitar.
+- `jarvis entrena` aprende tu voz en unos minutos, también de lejos. Las grabaciones no salen de tu PC.
 - `jarvis micro` muestra cuánto se parece lo que dices. No te oye: baja `umbral_es` (0.4) o `umbral` (0.2, pronunciación inglesa). Se activa solo: súbelos (0.9 y 0.6).
 - Chrome/Chromium: ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
 

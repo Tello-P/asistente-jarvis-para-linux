@@ -5,6 +5,18 @@
 # umbral = 0.35            # inglés: súbelo si se activa solo; bájalo si no te oye
 # umbral_es = 0.6          # acento español: igual (prueba con `jarvis micro`)
 # espanol = true
+# hey_claude = true        # «hey Claude» también lo despierta
+# umbral_claude = 0.97
+# mi_voz = true            # usa lo aprendido con `jarvis entrena`
+# solo_nombre = true       # basta con «Jarvis» o «Claude»; false = gasta menos procesador
+# piper = "es_ES-davefx-medium"   # cualquier voz de Piper puesta en la carpeta «voces»
+# piper_hablante = 0
+# voz_muestra = "charles"      # voces inglesas que hablan español: charles, paul, peter_yearsley, stuart_bell; o "~/voz.wav" para imitarla. Necesita pocket-tts y ffmpeg
+# voz_animos = { bien = "hf://…/alegre.wav", mal = "hf://…/triste.wav", serio = "hf://…/tranquilo.wav" }   # la misma persona con otro ánimo
+# voz_modelo = "spanish"       # "spanish_24l" = más calidad y más lento
+# voz_velocidad = 1.0
+# voz_pausa = 0.35             # recorta las pausas más largas que esto; 0 = naturales
+# voz_python = "~/.local/share/jarvis/venv-voz/bin/python"
 # whisper = "small"        # "base" = más rápido, se equivoca más
 # silencio_s = 1.5         # pausa que puedes hacer sin que te corte (máximo 1.9)
 # medias_s = 5             # espera extra si dejas la frase a medias («…y que además»)
@@ -32,8 +44,10 @@
 
 [claude]
 # siempre = false          # true = Claude lo piensa todo; Gemini y el modelo local quedan de reserva
-# modelo = ""              # "" = el de tu cuenta; de menos a más gasto: "haiku", "sonnet", "opus"
-# esfuerzo = ""            # "low" = razona menos y gasta menos; "" = el normal
+# modelo = "haiku"         # recibe primero cada mensaje; "" = el de tu cuenta
+# esfuerzo = "medium"      # "low" = razona menos y gasta menos
+# experto = "opus"         # el primero le pasa lo que le queda grande; "" = nunca
+# esfuerzo_experto = "medium"
 # max_minutos = 15
 
 [seguridad]

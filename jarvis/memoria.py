@@ -8,6 +8,8 @@ import threading
 import time
 import urllib.request
 
+from datetime import datetime, timedelta
+
 import numpy as np
 
 ESQUEMA = """
@@ -19,6 +21,8 @@ CREATE TRIGGER IF NOT EXISTS m_ai AFTER INSERT ON memoria BEGIN
   INSERT INTO memoria_fts(rowid,texto) VALUES(new.id,new.texto); END;
 CREATE TRIGGER IF NOT EXISTS m_ad AFTER DELETE ON memoria BEGIN
   INSERT INTO memoria_fts(memoria_fts,rowid,texto) VALUES('delete',old.id,old.texto); END;
+CREATE TABLE IF NOT EXISTS avisos(
+  id INTEGER PRIMARY KEY, texto TEXT NOT NULL, cuando REAL, repetir TEXT NOT NULL DEFAULT '', creado REAL NOT NULL);
 """
 VACIAS = set("el la los las un una de del que y a en es mi me tu te se lo al con por para cual como cuando donde qué".split())
 
@@ -122,6 +126,38 @@ class Memoria:
     def recuerdos(self):
         with self.lock:
             return self.db.execute("SELECT id,texto,ts FROM memoria WHERE tipo='recuerdo' ORDER BY id").fetchall()
+
+    # ---- avisos ----  (cuando = NULL: la próxima vez que se encienda)
+    def avisar(self, texto, cuando, repetir=""):
+        with self.lock, self.db:
+            return self.db.execute("INSERT INTO avisos(texto,cuando,repetir,creado) VALUES(?,?,?,?)", (texto.strip(), cuando, repetir, time.time())).lastrowid
+
+    def avisos(self):
+        with self.lock:
+            return self.db.execute("SELECT id,texto,cuando,repetir FROM avisos ORDER BY cuando IS NOT NULL, cuando").fetchall()
+
+    def aviso_pendiente(self, arranque):
+        """El primero que ya toca: (id, texto, cuando, repetir) o None."""
+        with self.lock:
+            return self.db.execute("SELECT id,texto,cuando,repetir FROM avisos WHERE cuando<=? OR (cuando IS NULL AND creado<?) ORDER BY cuando LIMIT 1",
+                                   (time.time(), arranque)).fetchone()
+
+    def aviso_dado(self, i):
+        """Lo quita o, si se repite, lo pasa a la próxima vez."""
+        with self.lock, self.db:
+            f = self.db.execute("SELECT cuando,repetir FROM avisos WHERE id=?", (i,)).fetchone()
+            dias = {"diario": 1, "semanal": 7}.get(f[1]) if f and f[0] else None
+            if not dias:
+                return self.db.execute("DELETE FROM avisos WHERE id=?", (i,)).rowcount > 0
+            t = datetime.fromtimestamp(f[0])
+            while t.timestamp() <= time.time():
+                t += timedelta(days=dias)
+            self.db.execute("UPDATE avisos SET cuando=? WHERE id=?", (t.timestamp(), i))
+            return True
+
+    def quita_aviso(self, i):
+        with self.lock, self.db:
+            return self.db.execute("DELETE FROM avisos WHERE id=?", (i,)).rowcount > 0
 
     def olvidar(self, i):
         with self.lock, self.db:

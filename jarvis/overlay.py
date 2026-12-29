@@ -3,9 +3,12 @@
 Usa ventanas recortadas (XShape), así que no hace falta compositor. Los clics la
 atraviesan: nunca estorba al ratón.
 """
+import ctypes
 import json
 import math
+import socket
 import sys
+import threading
 from collections import deque
 
 import cairo
@@ -13,16 +16,52 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+from gi.repository import Gdk, GdkX11, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 COLOR = {"escuchando": "#5ec8f2", "pensando": "#e0a84e", "actuando": "#7fc98f", "hablando": "#c79bf0",
-         "confirmar": "#f2705e", "claude": "#d97757", "listo": "#8a93a6"}
+         "confirmar": "#f2705e", "claude": "#d97757", "listo": "#8a93a6",
+         "pausa": "#e8d36b"}
 ICONO = {"oye": "TÚ", "piensa": "PIENSA", "hace": "HACE", "dice": "DICE", "error": "ERROR", "claude": "CLAUDE"}
 ANCHO, ALTO = 460, 250
+# Botones del panel: texto, orden que mandan y rectángulo (x, y, ancho, alto).
+BOTONES = (("Callar", "calla", (ANCHO - 152, 10, 68, 26)), ("Cerrar", "cierra", (ANCHO - 78, 10, 68, 26)))
 
 
 def rgb(h):
     return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+def sin_sombra(ventana):
+    """Los compositores (picom) dibujan la sombra del cuadrado entero, no de la forma
+    recortada, y se ve un cuadro negro. Con esta propiedad no se la ponen."""
+    try:
+        x = ctypes.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x.XInternAtom.restype = ctypes.c_ulong
+        x.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        Gdk.Display.get_default().sync()        # la ventana ya tiene que existir en el servidor
+        d = x.XOpenDisplay(None)
+        if d:
+            x.XChangeProperty(d, GdkX11.X11Window.get_xid(ventana), x.XInternAtom(d, b"_GTK_FRAME_EXTENTS", 0),
+                              6, 32, 0, (ctypes.c_ulong * 4)(), 4)      # 6 = XA_CARDINAL
+            x.XCloseDisplay(d)
+    except (OSError, AttributeError) as e:
+        print("sombra:", e, file=sys.stderr, flush=True)
+
+
+def manda(op):
+    """Envía una orden a Jarvis por su socket."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(5)
+            s.connect(sys.argv[2])
+            s.sendall(json.dumps({"op": op}).encode() + b"\n")
+            s.recv(1024)
+    except (OSError, IndexError) as e:
+        print("botón:", e, file=sys.stderr, flush=True)
 
 
 class Capa(Gtk.Window):
@@ -36,6 +75,7 @@ class Capa(Gtk.Window):
         self.connect("draw", lambda _, cr: self.pintar(cr) or True)
         self.realize()
         self.get_window().input_shape_combine_region(cairo.Region(), 0, 0)
+        sin_sombra(self.get_window())
 
     def recorta(self, w, h, dibuja):
         s = cairo.ImageSurface(cairo.FORMAT_A1, w, h)
@@ -117,8 +157,24 @@ class Panel(Capa):
         self.estado, self.titulo = "listo", "Listo"
         self.lineas = deque(maxlen=12)
         self.vivo = None
+        self.pausado = False
         super().__init__(ANCHO, ALTO)
         self.esquina = esquina
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", self.pulsa)
+        self.botones(True)
+
+    def botones(self, activos):
+        """Solo los botones reciben clics; el resto del panel los deja pasar."""
+        r = cairo.Region([cairo.RectangleInt(*b[2]) for b in BOTONES] if activos else [])
+        self.get_window().input_shape_combine_region(r, 0, 0)
+        return False
+
+    def pulsa(self, _, e):
+        for _, op, (x, y, w, h) in BOTONES:
+            if e.button == 1 and x <= e.x < x + w and y <= e.y < y + h:
+                threading.Thread(target=manda, args=("sigue" if op == "calla" and self.pausado else op,), daemon=True).start()
+        return True
 
     def colocar(self):
         d = Gdk.Display.get_default()
@@ -136,7 +192,16 @@ class Panel(Capa):
         cr.fill()
         cr.arc(20, 23, 6, 0, 2 * math.pi)
         cr.fill()
-        self.texto(cr, 36, 13, "Sans Bold 11", self.titulo, c, ANCHO - 50, 1)
+        self.texto(cr, 36, 13, "Sans Bold 11", self.titulo, c, ANCHO - 200, 1)
+        for t, _, (x, by, w, h) in BOTONES:
+            cr.set_source_rgb(0.17, 0.19, 0.24)
+            cr.rectangle(x, by, w, h)
+            cr.fill()
+            lay = self.disena("Sans Bold 9", "Seguir" if t == "Callar" and self.pausado else t, w, 1)
+            tw, th = lay.get_pixel_size()
+            cr.set_source_rgb(0.93, 0.94, 0.96)
+            cr.move_to(x + (w - tw) / 2, by + (h - th) / 2)
+            PangoCairo.show_layout(cr, lay)
         y = ALTO - 10
         lineas = list(self.lineas) + ([self.vivo] if self.vivo else [])
         for n, (tipo, t) in enumerate(reversed(lineas)):
@@ -251,8 +316,15 @@ class App:
                 GLib.source_remove(self.t_marca)
             self.marca.poner(*m["rect"], m.get("texto", ""), self.halo.color)
             self.t_marca = GLib.timeout_add(m.get("ms", 1800), self.quita_marca)
+        elif op == "pausado":
+            self.panel.pausado = m["valor"]
+            self.panel.queue_draw()
         elif op == "clic":
             self.halo.pulso = 12
+            self.panel.botones(False)       # el clic es de Jarvis: que no pulse sus propios botones
+            GLib.timeout_add(700, self.panel.botones, True)
+            Gdk.Display.get_default().sync()
+            print("ok", flush=True)
         elif op in ("ocultar", "mostrar"):
             self.oculto = op == "ocultar"
             self.refresca()

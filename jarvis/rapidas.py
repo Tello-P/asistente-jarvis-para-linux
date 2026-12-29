@@ -58,16 +58,18 @@ def intenta(texto, h):
         subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"], timeout=5)
         return "Silenciado."
     if re.fullmatch(r"(dime )?(que horas? (es|son)|la hora)", t):
-        return time.strftime("Son las %-H:%M.")
+        return time.strftime("Son las %-H:%M, señor.")
     if re.fullmatch(r"(dime )?(que (dia|fecha) es( hoy)?|que dia es hoy|la fecha)", t):
         l = time.localtime()
         return f"{DIAS[l.tm_wday].capitalize()}, {l.tm_mday} de {MESES[l.tm_mon - 1]} de {l.tm_year}."
     if re.fullmatch(r"(cuanta |como va la |que )?bateria( me)?( queda| tengo| hay)?", t):
         return _bateria()
     if m := re.match(r"(?:recuerda|acuerdate de|apunta|memoriza)(?: de)? que (.+)", t):
+        if re.search(r"\b(a las? \d+|a las? (una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)|manana|esta (tarde|noche)|dentro de|en \d+ (minutos?|horas?))\b", t):
+            return None             # quizá quiere un aviso: lo decide el modelo
         dato = original[re.search(r"\bque\b", original, re.I).end():].strip()
         h.usar("recordar", {"texto": dato[0].upper() + dato[1:]})
-        return "Lo recordaré."
+        return "Lo recordaré, señor."
     if m := re.match(r"olvi[dsz]a(?:te|lo)?(?: de)?(?: que| lo de)? (.+)", t):
         r = h.usar("olvidar", {"consulta": m[1]})[0]
         return "Olvidado." if r.startswith("Olvidado") else "Lo dejo como está." if r.startswith("No borrado") else "No tengo ningún recuerdo sobre eso."

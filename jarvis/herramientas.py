@@ -37,6 +37,26 @@ def _n(d, **k):
     return {"type": "integer", "description": d, **k}
 
 
+DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+
+
+def fecha(ts):
+    return "la próxima vez que se encienda" if ts is None else time.strftime(f"{DIAS[time.localtime(ts).tm_wday]} %d/%m/%Y a las %H:%M", time.localtime(ts))
+
+
+def cuando_es(s):
+    """Hora de un aviso en segundos, o None si es para el próximo encendido."""
+    s = s.strip().lower()
+    if s == "encender":
+        return None
+    if m := re.fullmatch(r"\+\s*(\d+)\s*(m|min|h|d)", s):
+        return time.time() + int(m[1]) * {"h": 3600, "d": 86400}.get(m[2], 60)
+    try:
+        return time.mktime(time.strptime(s.replace("t", " ")[:16], "%Y-%m-%d %H:%M"))
+    except ValueError:
+        raise ValueError(f"«cuando» debe ser AAAA-MM-DD HH:MM, +10m, +2h o encender; ahora es {fecha(time.time())}") from None
+
+
 MOTIVO = _s("qué haces y por qué, en pocas palabras")
 BOTON = _s("botón", enum=["izquierdo", "derecho", "medio"], opcional=True)
 
@@ -57,8 +77,14 @@ def _esquemas():
         "ventanas": ("Lista las ventanas abiertas y su escritorio.", m(), False),
         "i3": ("Orden de i3: 'workspace 2', '[class=\"firefox\"] focus', 'fullscreen toggle'.", m(orden=_s("orden")), False),
         "comando": ("Ejecuta un comando de bash y devuelve su salida. Lo mejor para archivos, sistema e información.", m(cmd=_s("comando")), False),
-        "recordar": ("Guarda un dato del usuario para siempre.", m(texto=_s("dato, como frase completa")), False),
+        "recordar": ("Guarda un dato duradero del usuario para siempre. No avisa: para eso está avisar.", m(texto=_s("dato, como frase completa")), False),
         "olvidar": ("Borra un recuerdo guardado.", m(consulta=_s("sobre qué es el recuerdo")), False),
+        "avisar": ("Programa un recordatorio: Jarvis lo dirá en voz alta a esa hora, o al encenderse si estaba apagado.",
+                   m(texto=_s("qué recordarle, en infinitivo y de usted: «llamar a su madre»"),
+                     cuando=_s("«AAAA-MM-DD HH:MM», «+10m», «+2h» o «encender» (la próxima vez que se encienda Jarvis)"),
+                     repetir=_s("si se repite", enum=["diario", "semanal"], opcional=True)), False),
+        "avisos": ("Lista los recordatorios programados, con su número.", m(), False),
+        "quitar_aviso": ("Cancela un recordatorio programado. Para cambiarlo, quítalo y crea otro.", m(id=_n("número en avisos")), False),
         "buscar_memoria": ("Busca en recuerdos y conversaciones pasadas.", m(consulta=_s("qué buscar")), False),
     }
 
@@ -372,6 +398,24 @@ class Herramientas:
         self.mem.olvidar(r[0][0])
         self.ov.log("hace", f"Olvido: {r[0][3][:200]}")
         return f"Olvidado: «{r[0][3]}»"
+
+    def _avisar(self, texto, cuando, repetir=""):
+        if not texto.strip():
+            return "Error: falta qué recordar"
+        ts = cuando_es(cuando)
+        if ts and ts <= time.time():
+            return f"Error: esa hora ya ha pasado; ahora es {fecha(time.time())}"
+        if repetir and (repetir not in ("diario", "semanal") or not ts):
+            return "Error: para repetir hacen falta fecha y hora, y «diario» o «semanal»"
+        i = self.mem.avisar(texto, ts, repetir)
+        self.ov.log("hace", f"Aviso {i}: {texto[:150]} · {fecha(ts)} {repetir}")
+        return f"Programado: {fecha(ts)}{', ' + repetir if repetir else ''}"
+
+    def _avisos(self):
+        return "\n".join(f"{i}. {t} · {fecha(c)} {r}".rstrip() for i, t, c, r in self.mem.avisos()) or "No hay ninguno"
+
+    def _quitar_aviso(self, id):
+        return "Quitado" if self.mem.quita_aviso(int(id)) else "Error: no existe ese aviso"
 
     def _buscar_memoria(self, consulta):
         self.ov.log("hace", f"Busco en mi memoria: {consulta[:100]}")

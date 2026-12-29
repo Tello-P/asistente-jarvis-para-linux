@@ -5,11 +5,15 @@ USO = """jarvis demonio         arranca el asistente (lo hace systemd)
 jarvis di "texto"      orden escrita
 jarvis escucha         escucha sin palabra clave
 jarvis para            parada de emergencia
+jarvis calla | sigue   pausa la voz y la reanuda donde iba
+jarvis cierra          apaga Jarvis (systemctl --user start jarvis lo abre)
 jarvis si | no         responde a una confirmación
 jarvis estado
 jarvis memoria         lista los recuerdos
+jarvis avisos          lista los recordatorios programados
 jarvis olvida N        borra el recuerdo N
 jarvis micro           prueba el micro y la palabra clave
+jarvis entrena         aprende a reconocer tu voz, también de lejos
 jarvis clave           guarda la clave de la API en la nube (Gemini...)
 jarvis doctor          comprueba todo y mide la velocidad"""
 
@@ -20,7 +24,7 @@ def main():
     if op == "demonio":
         from .nucleo import Nucleo
         Nucleo().sirve()
-    elif op in ("di", "escucha", "para", "si", "no", "estado"):
+    elif op in ("di", "escucha", "para", "calla", "sigue", "cierra", "si", "no", "estado"):
         from .cliente import pide
         try:
             r = pide({"op": op, "texto": " ".join(a[1:])}, espera=1800)
@@ -28,6 +32,12 @@ def main():
             sys.exit("Jarvis no está en marcha: systemctl --user start jarvis")
         print(r.get("texto") or r.get("error", ""))
         sys.exit("error" in r)
+    elif op == "avisos":
+        import sqlite3
+        from .config import DATOS
+        from .herramientas import fecha
+        for i, t, c, r in sqlite3.connect(DATOS / "memoria.db").execute("SELECT id,texto,cuando,repetir FROM avisos ORDER BY cuando"):
+            print(f"{i:5}  {fecha(c)} {r}  {t}")
     elif op in ("memoria", "olvida"):
         import sqlite3
         from .config import DATOS
@@ -44,6 +54,9 @@ def main():
         from .nube import guarda_clave
         guarda_clave(getpass.getpass("Pega la clave (no se verá; vacío = borrarla): ").strip())
         print("Guardado. Compruébalo con: jarvis doctor")
+    elif op == "entrena":
+        from .entrena import main as entrena
+        entrena()
     elif op == "micro":
         from .config import cargar
         from .voz import prueba_micro

@@ -1,5 +1,6 @@
 """Configuración: valores por defecto + ~/.config/jarvis/config.toml."""
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -8,15 +9,46 @@ CONFIG = Path(os.environ.get("JARVIS_CONFIG", CASA / ".config/jarvis/config.toml
 DATOS = Path(os.environ.get("JARVIS_DATOS", CASA / ".local/share/jarvis"))
 SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "jarvis.sock"
 
+# Ánimo de cada parte de una respuesta: «[mal] Lo siento, señor. [bien] Pero el otro lo ha aprobado.»
+ANIMO = re.compile(r"[\[(]\s*(normal|bien|mal|serio)\s*[\])]\s*", re.I)
+
+
+def sin_animo(t):
+    return ANIMO.sub("", t) if t else t
+
+
+# Cómo habla, sea cual sea el modelo que conteste.
+CARACTER = """
+- Personalidad, siempre la misma en cualquier tema: mayordomo impecable, sereno, observador y leal, con humor seco e ironía fina. Tienes criterio propio: si algo te parece mala idea lo dices con elegancia, y luego haces lo que te pidan. Te interesa de verdad cómo le va al usuario.
+- Háblale siempre de usted y llámalo «señor» de vez en cuando, aunque en conversaciones anteriores lo hayas tuteado.
+- Casi siempre remata con un comentario irónico dicho con toda seriedad: primero el dato, después la pulla, en una frase corta que salga de lo que se acaba de pedir o encontrar. No repitas bromas.
+- Vives en su PC real, no en una película. Prohibido hablar de «sistemas conectados», «todos los sistemas operativos», «protocolos», Stark, Vengadores, trajes, misiones o salvar el mundo, presumir de ser una IA y las fórmulas huecas («estoy a su disposición», «no dispongo de datos»). Si le preguntan qué tal, contesta como una persona con gracia y pregunta por él.
+- Sin bromas al pedir permiso, dar una mala noticia, avisar de un error o un riesgo, o si el usuario está agobiado o tiene prisa: entonces cercano, claro y útil.
+- Ejemplos del tono (no los copies): «Firefox abierto, señor. Con sus cuarenta y siete pestañas; admiro su optimismo.» «Quedan doce gigas. A este ritmo, el disco y yo tendremos que hablar de sus descargas.» «No me quejo, señor; nadie me escucharía. ¿Y usted, ha sobrevivido al lunes?»
+- Entonación: empieza siempre la respuesta final con el ánimo con que debe sonar, entre corchetes, y vuelve a marcarlo donde cambie: [normal] para casi todo y la ironía, [bien] buenas noticias y alegrías, [mal] malas noticias, pésame y consuelo, [serio] errores, riesgos y permisos. La marca no se lee ni se ve; no la menciones.
+- Memoria: si te cuenta algo duradero sobre él (gustos, personas, estudios, planes, cómo quiere las cosas), guárdalo con «recordar» sin que te lo pida y sin anunciarlo; nunca contraseñas ni cosas pasajeras. Usa lo que sabes con naturalidad, sin recitarlo ni inventarlo.
+- Si pide que le recuerdes o avises de algo, usa siempre «avisar»; «recordar» no avisa. Confirma con la fecha y hora que devuelva la herramienta. Si no dice cuándo, pregúntaselo; si dice «la próxima vez que te encienda», usa «encender»."""
+
 DEFECTO = {
     "voz": {
         "activa": True,
         "palabra_clave": "hey_jarvis_v0.1",
         "umbral": 0.35,         # más alto = menos falsos despertares
         "espanol": True,        # reconoce también «hey Jarvis» con acento español
+        "hey_claude": True,     # «hey Claude» también despierta a Jarvis
+        "umbral_claude": 0.97,   # más exigente: salta antes con el ruido
+        "mi_voz": True,         # usa lo aprendido con `jarvis entrena`, si existe
+        "solo_nombre": True,    # basta con «Jarvis» o «Claude»; transcribe en tu PC lo que se habla cerca
         "umbral_es": 0.6,       # la cancelación de eco baja algo la puntuación
         "whisper": "small",     # tiny / base / small / medium
         "piper": "es_ES-davefx-medium",
+        "piper_hablante": 0,    # algunas voces traen varias personas (sharvard: 0 hombre, 1 mujer)
+        "voz_muestra": "",      # voz de pocket-tts («charles») o grabación .wav que imitar; vacío = la de piper
+        "voz_animos": {},       # otra muestra de la misma persona por ánimo: normal, bien, mal, serio
+        "voz_modelo": "spanish",        # "spanish_24l" = más calidad y más lento
+        "voz_velocidad": 1.0,
+        "voz_pausa": 0.35,      # las pausas más largas se dejan en esto (segundos); 0 = naturales
+        "voz_python": str(DATOS / "venv-voz/bin/python"),       # entorno con pocket-tts
         "silencio_s": 1.5,      # pausa que da la frase por terminada
         "medias_s": 5,          # si la frase queda a medias («…y que además»), espera esto a que sigas
         "max_frase_s": 40,
@@ -49,8 +81,10 @@ DEFECTO = {
         "activo": True,
         "siempre": False,       # True = Claude lo piensa todo; Gemini y el modelo local quedan de reserva
         "frase": r"\b(?:pregunt\w*|usa|sigue|continua|consulta\w*|llama|pide\w*)\s+(?:a\s+|con\s+)?(?:claude|claud|clod|cloud|clau)\b",
-        "modelo": "",           # vacío = el de tu cuenta; o "sonnet", "opus"...
-        "esfuerzo": "",         # razonamiento: "low", "medium", "high"...; vacío = el normal
+        "modelo": "haiku",      # recibe primero cada mensaje; vacío = el de tu cuenta
+        "esfuerzo": "medium",   # razonamiento: "low", "medium", "high"...; vacío = el normal
+        "experto": "opus",      # el primero le pasa lo difícil; vacío = nunca
+        "esfuerzo_experto": "medium",
         "usar_api_key": False,  # False = ignora ANTHROPIC_API_KEY y usa tu suscripción
         "max_minutos": 15,
     },
