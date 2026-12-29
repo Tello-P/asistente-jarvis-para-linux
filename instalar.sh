@@ -27,7 +27,7 @@ exec "$DATOS/venv/bin/python" -m jarvis "\$@"
 EOF
 chmod +x "$HOME/.local/bin/jarvis"
 
-paso "Modelos de voz (~600 MB)"
+paso "Modelos de voz (~2,3 GB)"
 PYTHONPATH="$APP" "$DATOS/venv/bin/python" -m jarvis.descargar
 
 paso "Modelo local (~3 GB)"
@@ -57,15 +57,19 @@ systemctl --user daemon-reload
 paso "i3"
 I3="$HOME/.config/i3/config"; [ -f "$I3" ] || I3="$HOME/.i3/config"
 MOD="$(sed -nE 's/^[[:space:]]*set[[:space:]]+\$mod[[:space:]]+([^[:space:]]+).*/\1/p' "$I3" 2>/dev/null | head -1)"; MOD="${MOD:-Mod4}"
+J="$HOME/.local/bin/jarvis"; ENTORNO="systemctl --user import-environment DISPLAY XAUTHORITY I3SOCK DBUS_SESSION_BUS_ADDRESS"
 cat > "$CONF/i3.conf" <<EOF
-exec --no-startup-id systemctl --user import-environment DISPLAY XAUTHORITY I3SOCK DBUS_SESSION_BUS_ADDRESS && systemctl --user restart jarvis
-bindsym $MOD+F9 exec --no-startup-id $HOME/.local/bin/jarvis no
-bindsym $MOD+F10 exec --no-startup-id $HOME/.local/bin/jarvis si
-bindsym $MOD+F11 exec --no-startup-id $HOME/.local/bin/jarvis escucha
-bindsym $MOD+F12 exec --no-startup-id $HOME/.local/bin/jarvis para
+# Para que arranque con i3, quita la # de la línea siguiente:
+#exec --no-startup-id $ENTORNO && systemctl --user restart jarvis
+bindsym $MOD+F7 exec --no-startup-id "systemctl --user is-active -q jarvis && $J cierra || { $ENTORNO; systemctl --user start jarvis; }"
+bindsym $MOD+F8 exec --no-startup-id $J interrumpir
+bindsym $MOD+F9 exec --no-startup-id $J no
+bindsym $MOD+F10 exec --no-startup-id $J si
+bindsym $MOD+F11 exec --no-startup-id $J escucha
+bindsym $MOD+F12 exec --no-startup-id $J para
 EOF
 if [ -f "$I3" ] && ! grep -qF "jarvis/i3.conf" "$I3"; then
-  read -rp "¿Añado una línea a $I3 para el arranque y los atajos $MOD+F9..F12? [s/N] " r
+  read -rp "¿Añado una línea a $I3 para los atajos $MOD+F7..F12? [s/N] " r
   if [[ "$r" =~ ^[sS] ]]; then
     cp "$I3" "$I3.antes-de-jarvis"
     printf '\ninclude %s\n' "$CONF/i3.conf" >> "$I3"

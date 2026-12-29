@@ -6,6 +6,7 @@ jarvis di "texto"      orden escrita
 jarvis escucha         escucha sin palabra clave
 jarvis para            parada de emergencia
 jarvis calla | sigue   pausa la voz y la reanuda donde iba
+jarvis interrumpir [si|no]   que la voz pueda cortarle o no (sin nada, cambia)
 jarvis cierra          apaga Jarvis (systemctl --user start jarvis lo abre)
 jarvis si | no         responde a una confirmación
 jarvis estado
@@ -15,6 +16,7 @@ jarvis olvida N        borra el recuerdo N
 jarvis micro           prueba el micro y la palabra clave
 jarvis entrena         aprende a reconocer tu voz, también de lejos
 jarvis clave           guarda la clave de la API en la nube (Gemini...)
+jarvis clave-voz       guarda la clave del transcriptor externo (opcional)
 jarvis doctor          comprueba todo y mide la velocidad"""
 
 
@@ -24,7 +26,7 @@ def main():
     if op == "demonio":
         from .nucleo import Nucleo
         Nucleo().sirve()
-    elif op in ("di", "escucha", "para", "calla", "sigue", "cierra", "si", "no", "estado"):
+    elif op in ("di", "escucha", "para", "calla", "sigue", "cierra", "si", "no", "estado", "interrumpir"):
         from .cliente import pide
         try:
             r = pide({"op": op, "texto": " ".join(a[1:])}, espera=1800)
@@ -49,6 +51,16 @@ def main():
             with db:
                 n = db.execute("DELETE FROM memoria WHERE id=? AND tipo='recuerdo'", (int(a[1]),)).rowcount
             print("Olvidado" if n else "No existe")
+    elif op == "clave-voz":
+        import getpass
+        import os
+        from .voz import CLAVE_VOZ
+        k = getpass.getpass("Pega la clave del transcriptor externo (vacío = borrarla): ").strip()
+        CLAVE_VOZ.unlink(missing_ok=True)
+        if k:
+            with os.fdopen(os.open(CLAVE_VOZ, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(k + "\n")
+        print("Guardado. Falta poner nube_url en [voz]; mira el README")
     elif op == "clave":
         import getpass
         from .nube import guarda_clave

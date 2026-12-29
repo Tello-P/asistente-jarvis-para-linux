@@ -13,7 +13,7 @@ def test_modelo_y_esfuerzo(monkeypatch):
     c = Claude(dict(config.DEFECTO["claude"]), None, None)
     v = lambda a, k: a[a.index(k) + 1]
     a = c.orden("m.json", False)
-    assert (v(a, "--model"), v(a, "--effort")) == ("haiku", "medium") and "ESCALAR" in v(a, "--system-prompt")
+    assert (v(a, "--model"), v(a, "--effort")) == ("sonnet", "medium") and "ESCALAR" in v(a, "--system-prompt")
     a = c.orden("m.json", False, True)
     assert v(a, "--model") == "opus" and "ESCALAR" not in v(a, "--system-prompt")
     c.cfg.update(modelo="", esfuerzo="", experto="")
@@ -60,7 +60,7 @@ def test_si_claude_falla_sigue_la_reserva_sin_repetir(tmp_path, monkeypatch):
     assert "YA están hechos" in vistos[0] and "mkdir x" in vistos[0]
 
 
-def test_haiku_pasa_lo_dificil_a_opus(tmp_path, monkeypatch):
+def test_sonnet_pasa_lo_dificil_a_opus(tmp_path, monkeypatch):
     c = falso(tmp_path, monkeypatch)
     r = lambda t: json.dumps({"type": "result", "result": t, "is_error": False, "session_id": "s1"})
     (tmp_path / "claude-falso").write_text(f"""#!/bin/sh
@@ -70,7 +70,7 @@ case "$*" in *"--model opus"*) echo '{r("Resuelto a fondo.")}';; *) echo '{r("ES
 """)
     assert c.principal(CTX) == "Resuelto a fondo."
     usos = (tmp_path / "usos").read_text().strip().splitlines()
-    assert len(usos) == 2 and "--model haiku" in usos[0] and "--model opus" in usos[1] and "--resume s1" in usos[1]
+    assert len(usos) == 2 and "--model sonnet" in usos[0] and "--model opus" in usos[1] and "--resume s1" in usos[1]
 
 
 def test_solo_escala_si_lo_pide_claramente():

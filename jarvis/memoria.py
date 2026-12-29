@@ -118,9 +118,11 @@ class Memoria:
                     res.append((*f, p + (0.1 if f[1] == "recuerdo" else 0)))
         return sorted(res, key=lambda r: -r[5])[:n]
 
-    def ultimos(self, n=6):
+    def ultimos(self, n=6, hace=None):
+        """Los últimos turnos; con `hace`, solo los de esos segundos."""
         with self.lock:
-            f = self.db.execute("SELECT id,rol,texto FROM memoria WHERE tipo='turno' ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+            f = self.db.execute("SELECT id,rol,texto FROM memoria WHERE tipo='turno' AND ts>=? ORDER BY id DESC LIMIT ?",
+                                (time.time() - hace if hace else 0, n)).fetchall()
         return f[::-1]
 
     def recuerdos(self):

@@ -326,3 +326,60 @@ def test_animos():
     assert partes(t) == [("mal", "Lo siento, señor."), ("bien", "Pero el otro lo ha aprobado.")]
     assert partes("Hola") == [("normal", "Hola")] and partes("[SERIO]Cuidado") == [("serio", "Cuidado")]
     assert sin_animo(t) == "Lo siento, señor. Pero el otro lo ha aprobado." and sin_animo("[x] y (nota)") == "[x] y (nota)" and sin_animo(None) is None
+
+
+def test_sin_interrupciones(n):
+    n.pon_interrumpir(False)
+    n.ocupado = n.voz.hablando = True
+    pausas = []
+    n.voz.pausa = lambda: pausas.append(1)
+    n.oye_voz(2, 0.5); assert not pausas and not n.atento()
+    for t in ("¿Vienes a cenar?", "Para, que te oigo", "Mejor dime la hora"):       # habla con otra persona
+        n.entiende(t, time.time()); assert n.cola.empty() and not n.cancel.is_set(), t
+    n.confirmacion = queue.Queue(); n.voz.hablando = False
+    assert n.atento()
+    n.entiende("Sí", time.time()); assert n.confirmacion.get_nowait() is True
+    n.confirmacion = None
+    assert n.atiende({"op": "interrumpir"}) == {"texto": "Interrupciones activadas"} and n.atento()
+    assert n.atiende({"op": "interrumpir", "texto": "no"}) == {"texto": "Interrupciones desactivadas"}
+
+
+def test_llamarlo_por_su_nombre_mientras_trabaja(n):
+    n.precarga, n.pausa = lambda: None, 0
+    n.voz.pitido = lambda: None
+    n.pon_interrumpir(False)
+    n.ocupado = True
+    n.trans = lambda a: "Jarvis, abre Firefox"
+    n.llamado(np.zeros(100))
+    assert n.cancel.is_set() and n.cola.get_nowait() == "abre Firefox"
+
+
+@pytest.mark.parametrize("interrumpir,respuesta,abierta", [(True, "Hecho.", True), (False, "Hecho.", False), (False, "¿Cuál de los dos?", True)])
+def test_micro_tras_responder(n, interrumpir, respuesta, abierta):
+    n.interrumpir, n.abierta = interrumpir, True
+    n.procesa = lambda t: respuesta
+    n.cola.put("algo")
+    threading.Thread(target=n.trabaja, daemon=True).start()
+    fin = time.time() + 3
+    while (n.ocupado or not n.cola.empty() or n.abierta != abierta) and time.time() < fin:
+        time.sleep(0.02)
+    time.sleep(0.1)
+    assert n.abierta == abierta and not n.ocupado
+
+
+def test_ordenes_de_modo():
+    for t in ("Desactiva las interrupciones", "Modo charla", "Voy a hablar con alguien"):
+        assert N.SIN_INTERRUMPIR.fullmatch(N.palabras(t)) and not N.CON_INTERRUMPIR.fullmatch(N.palabras(t)), t
+    for t in ("Activa las interrupciones", "Quita el modo charla"):
+        assert N.CON_INTERRUMPIR.fullmatch(N.palabras(t)) and not N.SIN_INTERRUMPIR.fullmatch(N.palabras(t)), t
+    assert N.APAGATE.fullmatch(N.palabras("Vale, apágate ya.")) and not N.APAGATE.fullmatch(N.palabras("Apaga el ordenador"))
+
+
+def test_dos_versiones(n):
+    from jarvis.voz import Dicho
+    n.abre()
+    n.entiende(Dicho("Bala", "Para"), time.time()); assert n.cola.empty() and n.abierta      # cualquiera de los dos vale para parar
+    n.entiende(Dicho("Abre es popi", "Abre Spotify"), time.time())
+    t = n.cola.get_nowait(); assert t == "Abre es popi" and t.otra == "Abre Spotify"
+    n.confirmacion = queue.Queue()
+    n.entiende(Dicho("Sí", "No"), time.time()); assert n.confirmacion.get_nowait() is False   # ante la duda, no

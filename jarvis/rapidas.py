@@ -27,13 +27,14 @@ def intenta(texto, h):
     """Respuesta, o None si le toca al modelo."""
     original = texto.strip().strip("¿?¡!. ")
     t = re.sub(r"[¿?¡!.,]", "", normaliza(original)).strip()
-    t = re.sub(r"^(oye |hey )?jarvis ", "", t)
+    t = re.sub(r"^((oye|hey|vale|venga|bueno|pues|a ver|vamos a ver|[jyh]ar[vb]i[sz]|harvies|harris|cand[iy]s|candies|candice) )+", "", t)
     t = re.sub(r" (por favor|porfa)$|^(por favor|porfa) ", "", t)
 
-    if m := re.fullmatch(r"(?:abre|abreme|lanza|inicia)(?: (?:el|la|un|una))? (.+)", t):
+    if m := re.fullmatch(r"(?:(?:me )?(?:puedes|podrias|quiero|quiero que|necesito que)(?: me)? )?(?:abre|abreme|abrime|abras|abrir|abrirme|lanza|inicia|ejecuta)"
+                         r"(?: (?:el|la|un|una))?(?: (?:programa|aplicacion|app)(?: de)?)? (.+?)(?: (?:ya|ahora|anda|venga|porfa))?", t):
         if not re.search(r"\by\b|\be\b", m[1]) and h.busca_app(m[1])[1] >= 0.85:
             r = h.usar("abrir", {"nombre": m[1]})[0]
-            return "No he podido abrirlo." if r.startswith("Error") else f"Abro {original[-len(m[1]):]}."
+            return "No he podido abrirlo." if r.startswith("Error") else f"Abro {m[1][0].upper() + m[1][1:]}."
     if re.fullmatch(r"cierra (la |esta )?ventana", t):
         h.ov.log("hace", "Cierro la ventana activa")      # orden directa: no pregunta
         h._i3msg("kill")

@@ -1,79 +1,112 @@
 # Jarvis
 
-Asistente de voz para EndeavourOS/Arch con i3 (X11). Voz y memoria en local. Piensa con Gemini Flash (nivel gratuito) y, si no hay clave, cuota o internet, con un modelo local.
+Asistente de voz para Arch/EndeavourOS con i3 (X11). Le hablas y maneja el PC: abre programas, navega, gestiona archivos, recuerda cosas y te avisa.
 
-## Instalar
+- **Oye** en tu PC: dos transcriptores a la vez (Parakeet y Canary) y Whisper para reconocer su nombre.
+- **Piensa** con Claude, Gemini (gratis) o un modelo local. Si uno falla o no hay internet, sigue el siguiente.
+- **Habla** con una voz local, y muestra en un panel lo que oye y lo que hace.
 
-```bash
-./instalar.sh
-```
-
-## Gemini (gratis)
-
-Crea una clave en <https://aistudio.google.com/apikey> y guárdala:
+## Empezar
 
 ```bash
-jarvis clave
+./instalar.sh                    # se puede repetir
+systemctl --user start jarvis    # o $mod+F7
 ```
 
-Si un modelo llega a su límite (por minuto, tokens o día), pasa solo al siguiente de la lista `modelos` y vuelve al preferido cuando se renueva. Tus límites: <https://aistudio.google.com/rate-limit>.
+Di «hey Jarvis, abre Firefox». Si algo falla: `jarvis doctor`.
 
-La clave queda en `~/.config/jarvis/clave-nube`, solo legible por tu usuario. Sirve cualquier API compatible con OpenAI: mira `[nube]` en `config.ejemplo.toml`.
+Lo que le digas mal transcrito es la causa más habitual de que haga cosas raras. Mira [Si no te entiende](#si-no-te-entiende).
 
-## Claude (opcional)
-
-Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
-
-## Usar
-
-| Di | Qué pasa |
-|---|---|
-| «hey Jarvis» o «hey Claude» + orden | escucha y actúa (vale con acento español o inglés) |
-| «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | instantáneo, sin modelo |
-| «recuerda que…», «olvida lo de…» | memoria permanente |
-| lo que quieras, sin repetir «hey Jarvis» | el micro sigue abierto hasta 30 s de silencio tras su respuesta |
-| hablarle encima mientras responde | se calla y te atiende |
-| «para», «espera», «no, en el otro campo» mientras trabaja | se detiene y hace la corrección |
-| «gracias», «eso es todo» | cierra el micro; vuelve a esperar «hey Jarvis» |
-| cualquier otra cosa | Gemini; de reserva, el modelo local (o Claude primero, con `siempre = true` en `[claude]`) |
-| «en local, …» | esa orden no va a la nube ni queda en el historial |
-| «pregunta a Claude…», «usa Claude para…» | lo resuelve Claude con tu cuenta |
-| «sigue con Claude…» | continúa la última conversación con Claude |
+## Atajos
 
 | Atajo | |
 |---|---|
+| `$mod+F7` | enciende o apaga Jarvis |
+| `$mod+F8` | activa o desactiva que la voz le interrumpa (modo charla) |
+| `$mod+F9` / `$mod+F10` | no / sí a una confirmación |
+| `$mod+F11` | escuchar sin decir «hey Jarvis» |
 | `$mod+F12` | **parada de emergencia** (también: mover el ratón con fuerza mientras lo mueve él) |
-| `$mod+F11` | escuchar sin palabra clave |
-| `$mod+F10` / `$mod+F9` | sí / no a una confirmación |
 
-`jarvis` sin argumentos lista las órdenes de terminal. Si algo falla: `jarvis doctor`, `jarvis micro` y `journalctl --user -u jarvis -f`.
+No arranca con la sesión. Si lo quieres así, quita la `#` de la línea `exec` en `~/.config/jarvis/i3.conf`.
 
-## Seguridad
+## Qué decirle
 
-- Actúa con tu usuario. Pide confirmación para comandos que no sean de simple lectura, cerrar ventanas, escribir en terminales,
-  Intro en mensajería y botones tipo Eliminar/Pagar/Enviar. Sin respuesta en 30 s = no.
+| Di | Qué pasa |
+|---|---|
+| «hey Jarvis», «hey Claude» o solo «Jarvis, …» | te escucha |
+| «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | al instante, sin modelo |
+| «recuerda que…», «olvida lo de…» | memoria permanente |
+| «recuérdame a las seis que…» | te avisa en voz alta; si estaba apagado, al encenderse |
+| «calla» / «sigue» | pausa la voz y la reanuda donde iba |
+| «para», «espera», «no, en el otro campo» | se detiene y hace la corrección |
+| «gracias», «eso es todo» | cierra el micro |
+| «modo charla» / «quita el modo charla» | igual que `$mod+F8` |
+| «apágate» | cierra Jarvis, no el PC |
+| «en local, …» | esa orden la piensa el modelo local y no queda en el historial |
+| «pregunta a Claude…», «sigue con Claude…» | se lo pasa a Claude aunque no sea el principal |
+
+Tras responder, el micro sigue abierto 30 s para que contestes sin repetir su nombre.
+
+**Modo charla.** Para hablar con alguien en la habitación. Mientras Jarvis trabaja o habla ignora las voces, y al terminar cierra el micro, salvo que te haya hecho una pregunta. Diciendo «hey Jarvis» le cortas igualmente. Para que arranque así: `interrumpir = false`.
+
+## Quién piensa
+
+| | Cómo se activa |
+|---|---|
+| Claude | instala Claude Code, ejecuta `claude` una vez para entrar en tu cuenta y pon `siempre = true` en `[claude]`. Usa Sonnet con esfuerzo medio y pasa a Opus lo muy difícil |
+| Gemini | clave gratuita de <https://aistudio.google.com/apikey> y `jarvis clave`. Al llegar al límite de un modelo pasa al siguiente |
+| Modelo local | Ollama con `qwen3:4b-instruct`. Es la última reserva: más lento y torpe |
+
+Sirve cualquier API compatible con OpenAI: mira `[nube]` en `config.ejemplo.toml`.
+
+## Si no te entiende
+
+1. **Volumen del micro.** Demasiado alto satura y deforma la voz; es peor que quedarse corto. Con `micro_volumen = 80` Jarvis lo ajusta mientras está encendido y luego lo deja como estaba. `jarvis micro` enseña el volumen: hablando normal, el pico no debería llegar a 32767.
+2. **Distancia.** Lo que más se nota. Cualquier micro de auriculares o de solapa gana al interno del portátil. Para usar otro, arranca con la variable `PULSE_SOURCE` (nombres: `pactl list short sources`).
+3. **Tu voz.** `jarvis entrena` aprende en unos minutos cómo dices «hey Jarvis». Sirve para que se despierte, no para que transcriba mejor.
+4. **Transcriptor externo** (opcional). Groq ofrece Whisper grande, gratis hasta 100 frases al día. Crea la clave en <https://console.groq.com/keys>, ejecuta `jarvis clave-voz` y pon `nube_url = "https://api.groq.com/openai/v1"` en `[voz]`. Si falla o se agota, sigue con los de tu PC.
+
+No se despierta: baja `umbral_es` (0.4) o `umbral` (0.2, pronunciación inglesa). Se despierta solo: súbelos (0.9 y 0.6).
+
+## Seguridad y privacidad
+
+- Actúa con tu usuario. `confirmar` en `[seguridad]` decide cuándo pregunta: `"minimo"` (sudo, borrar o sobrescribir, apagar, contraseñas y pagos), `"riesgo"` (además, comandos que no sean de lectura, cerrar ventanas, enviar mensajes) o `"siempre"`. Sin respuesta en 30 s es que no.
 - `sudo` abre una ventana de contraseña que ni Jarvis ni Claude ven.
-- Es una red contra errores, no una jaula: un botón sin texto reconocible puede escaparse. `confirmar = "siempre"` pregunta por todo; `"minimo"` solo por sudo, borrar o sobrescribir, apagar, contraseñas y pagos.
-- Al usar Gemini o Claude se envía a Google o Anthropic tu petición, los recuerdos y mensajes recientes relevantes, y lo que lean: texto de ventanas, capturas, salidas de comandos y recuerdos que busque.
-- La memoria está sin cifrar en `~/.local/share/jarvis/memoria.db`, solo legible por tu usuario.
+- Es una red contra errores, no una jaula: un botón sin texto reconocible puede escaparse.
+- Tu voz se transcribe en tu PC y no se guarda. **Con el transcriptor externo**, el audio de cada frase dirigida a Jarvis se envía a ese servicio, incluidas las que empiecen por «en local».
+- A Claude o Gemini les llega tu petición, los recuerdos, la conversación de los últimos 20 minutos y lo que lean: ventanas, capturas y salidas de comandos.
+- La memoria está sin cifrar en `memoria.db`, solo legible por tu usuario.
 
 ## Ajustes
 
-`~/.config/jarvis/config.toml`, y después `systemctl --user restart jarvis`.
+Edita `config.toml` y reinicia con `systemctl --user restart jarvis`. Todas las opciones, explicadas, en [`config.ejemplo.toml`](config.ejemplo.toml).
 
-- Se corta solo al hablar: baja el volumen de los altavoces o usa auriculares. Si el sonido va mal, `cancelar_eco = false` (entonces, para cortarle mientras habla, di «hey Jarvis»).
-- Con el micro abierto, la tele o una conversación cercana puede tomarse por una orden: ciérralo con «gracias» o `$mod+F12`, o baja `conversacion_s`.
-- Otro micro que no sea el predeterminado: arranca Jarvis con la variable `PULSE_SOURCE` (nombres: `pactl list short sources`).
-- «Recuérdame a las seis que llame a casa» o «avísame cuando te encienda de…»: lo dice en voz alta a su hora y, si estaba apagado, al encenderse. `jarvis avisos` los lista.
-- El panel tiene dos botones: **Callar** pausa la voz sin parar la tarea (se convierte en **Seguir**; también vale decir «calla» y «sigue») y **Cerrar** apaga Jarvis (`systemctl --user start jarvis` lo abre). También valen `jarvis calla`, `jarvis sigue` y `jarvis cierra`.
-- También se despierta con «Jarvis» o «Claude» a secas, incluso seguido de la orden («Jarvis, abre Firefox»). Para eso transcribe en tu PC lo que se habla cerca, sin guardarlo; `solo_nombre = false` lo quita.
-- `voz_muestra` hace que hable imitando una grabación. Usa solo voces que tengas permiso para imitar.
-- `jarvis entrena` aprende tu voz en unos minutos, también de lejos. Las grabaciones no salen de tu PC.
-- `jarvis micro` muestra cuánto se parece lo que dices. No te oye: baja `umbral_es` (0.4) o `umbral` (0.2, pronunciación inglesa). Se activa solo: súbelos (0.9 y 0.6).
-- Chrome/Chromium: ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
+| Instalación | Configuración | Datos |
+|---|---|---|
+| normal | `~/.config/jarvis/` | `~/.local/share/jarvis/` |
+| en otro disco | donde diga `JARVIS_CONFIG` | donde diga `JARVIS_DATOS` |
 
-## Pruebas
+Para la segunda, exporta esas dos variables en el lanzador `~/.local/bin/jarvis`.
+
+- **Se corta solo al hablar:** `$mod+F8`, baja los altavoces o usa auriculares. Si el sonido va mal, `cancelar_eco = false`.
+- **Otra voz:** `voz_muestra` imita una grabación. Usa solo voces que tengas permiso para imitar.
+- **Chrome/Chromium:** ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
+- **Memoria RAM:** Jarvis ocupa unos 3 GB con los transcriptores cargados. `motor = "whisper"` gasta menos y entiende peor.
+
+`jarvis` sin argumentos lista todas las órdenes de terminal. Registro en vivo: `journalctl --user -u jarvis -f`.
+
+## Desarrollo
 
 ```bash
 PYTHONPATH=. python -m pytest tests
 ```
+
+| Archivo | |
+|---|---|
+| `nucleo.py` | une todo: escucha, turnos, interrupciones y órdenes |
+| `voz.py` | micro, palabra clave, transcripción y habla |
+| `claude.py`, `nube.py`, `local.py` | los tres cerebros |
+| `rapidas.py` | órdenes sin modelo |
+| `herramientas.py`, `escritorio.py` | lo que sabe hacer en el PC |
+| `politica.py` | qué necesita permiso |
+| `config.py` | valores por defecto y carácter |

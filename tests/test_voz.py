@@ -48,3 +48,34 @@ def test_una_pausa_corta_no_corta_la_frase():
     audio = [habla] * 20 + [calla] * 15 + [habla] * 20 + [calla] * 30        # pausa de 1,2 s en medio
     frases = [f for f in (s.mete(x, pausa) for x in audio) if f is not None]
     assert len(frases) == 1 and np.count_nonzero(frases[0]) == 40 * voz.TROZO
+
+
+def test_elige_entre_los_dos():
+    e = voz.elige
+    t = e("Abre Firefox.", "abre firefox")
+    assert t == "Abre Firefox." and t.otra == ""
+    assert e("See, that's it.", "sí, hazlo") == "sí, hazlo"                 # Parakeet se ha ido al inglés
+    assert e("", "¡ gracias!") == ""                                        # ruido
+    assert e("Abre fake box", "abre Firefox").otra == "" and e("Abre fake box", "") == "Abre Firefox"
+    t = e("Abre es popi", "Abre Spotify")
+    assert (t, t.otra) == ("Abre es popi", "Abre Spotify")
+
+
+def test_transcriptor_externo(monkeypatch, tmp_path):
+    from types import SimpleNamespace as S
+    import requests
+    t = voz.Transcriptor.__new__(voz.Transcriptor)
+    t.cfg = {**config.DEFECTO["voz"], "nube_url": "https://x.test/v1"}
+    t.doble = (S(recognize=lambda a, **k: "en local"), S(recognize=lambda a, **k: "en local"))
+    monkeypatch.setattr(voz, "CLAVE_VOZ", tmp_path / "k")
+    a = np.zeros(1600, np.float32)
+    assert t(a) == "en local"                       # sin clave
+    (tmp_path / "k").write_text("abc\n")
+    visto = {}
+    monkeypatch.setattr(requests, "post", lambda u, **k: visto.update(u=u, **k) or S(raise_for_status=lambda: None, json=lambda: {"text": " Abre fire box "}))
+    assert t(a) == "Abre Firefox" and visto["u"] == "https://x.test/v1/audio/transcriptions" and visto["headers"]["Authorization"] == "Bearer abc"
+
+    def cae(*a, **k):
+        raise requests.ConnectionError
+    monkeypatch.setattr(requests, "post", cae)
+    assert t(a) == "en local"

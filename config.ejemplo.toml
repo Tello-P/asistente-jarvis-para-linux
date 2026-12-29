@@ -17,7 +17,12 @@
 # voz_velocidad = 1.0
 # voz_pausa = 0.35             # recorta las pausas más largas que esto; 0 = naturales
 # voz_python = "~/.local/share/jarvis/venv-voz/bin/python"
-# whisper = "small"        # "base" = más rápido, se equivoca más
+# motor = "doble"          # Parakeet + Canary, en tu PC; "whisper" = solo Whisper, menos RAM y peor
+# whisper = "small"        # con "doble" solo busca el nombre
+# micro_volumen = 80       # % del micro mientras Jarvis está en marcha; 0 = no tocarlo
+# interrumpir = true       # false = la voz de la habitación no le corta («modo charla»)
+# nube_url = "https://api.groq.com/openai/v1"     # transcriptor externo; antes, `jarvis clave-voz`
+# nube_modelo = "whisper-large-v3-turbo"
 # silencio_s = 1.5         # pausa que puedes hacer sin que te corte (máximo 1.9)
 # medias_s = 5             # espera extra si dejas la frase a medias («…y que además»)
 # conversacion_s = 30      # segundos con el micro abierto tras responder
@@ -44,7 +49,7 @@
 
 [claude]
 # siempre = false          # true = Claude lo piensa todo; Gemini y el modelo local quedan de reserva
-# modelo = "haiku"         # recibe primero cada mensaje; "" = el de tu cuenta
+# modelo = "sonnet"        # recibe primero cada mensaje; "" = el de tu cuenta
 # esfuerzo = "medium"      # "low" = razona menos y gasta menos
 # experto = "opus"         # el primero le pasa lo que le queda grande; "" = nunca
 # esfuerzo_experto = "medium"

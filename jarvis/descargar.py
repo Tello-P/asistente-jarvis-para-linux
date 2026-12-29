@@ -38,9 +38,15 @@ def main():
         from faster_whisper import download_model
         download_model(v["whisper"], cache_dir=str(DATOS / "whisper"))
 
+    def doble():
+        from .voz import carga_doble
+        carga_doble()
+
     intenta("palabra clave", wake)
     intenta("voz", piper)
     intenta("reconocimiento de voz", whisper)
+    if v["motor"] == "doble":
+        intenta("transcriptores Parakeet y Canary (~1,7 GB)", doble)
 
 
 if __name__ == "__main__":

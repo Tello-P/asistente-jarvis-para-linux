@@ -8,8 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import sin_animo, DATOS
+from .config import CONFIG, DATOS, sin_animo
 
+CLAVE_VOZ = CONFIG.parent / "clave-voz"
 HZ, TROZO = 16000, 1280      # 80 ms, lo que pide openWakeWord
 
 
@@ -24,6 +25,18 @@ def nivel(audio):
     """Volumen de la parte más fuerte de un audio en float (0-1)."""
     n = len(audio) // TROZO
     return float(np.percentile(np.sqrt(np.mean(audio[:n * TROZO].reshape(n, TROZO) ** 2, axis=1)), 80)) if n else 0.0
+
+
+def volumen_micro(v):
+    """Pone el volumen del micro y devuelve el que tenía (None si no se puede)."""
+    fuente = os.environ.get("PULSE_SOURCE") or "@DEFAULT_SOURCE@"
+    try:
+        r = subprocess.run(["pactl", "get-source-volume", fuente], capture_output=True, text=True, timeout=5)
+        antes = re.search(r"(\d+)%", r.stdout)
+        subprocess.run(["pactl", "set-source-volume", fuente, f"{int(v)}%"], capture_output=True, timeout=5)
+        return int(antes[1]) if antes else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 class CancelaEco:
@@ -233,17 +246,92 @@ INVENTADO = re.compile(r"\W*(¡?suscr[ií]b\w+|subt[ií]tulos|gracias por ver|am
 REPETIDO = re.compile(r"\b(\w+)(?:\W+\1\b){5,}", re.I)      # «9, 9, 9, 9, 9, 9»: ruido, no voz
 
 
+# Firefox, tal como lo escriben los transcriptores.
+FIREFOX = re.compile(r"\b(?:fire|fair|fay|fake|face|fei|fai)[ -]?(?:fox|folks|box)\w*|\btypho[xp]s?\b", re.I)
+# Parakeet no deja fijar el idioma: una orden corta a veces le suena a inglés.
+INGLES = re.compile(r"\b(the|that|that's|this|it's|i|i'm|i've|you|my|for|with|and|been|well|what|see|bye|yeah|guys|having|have|they|us|so|to|of|is)\b", re.I)
+
+
+class Dicho(str):
+    """Una frase oída, con la versión del otro transcriptor (`otra`) si no coinciden."""
+    otra = ""
+
+    def __new__(cls, t, otra=""):
+        s = super().__new__(cls, t)
+        s.otra = otra
+        return s
+
+
+def elige(a, b):
+    """Junta lo que han entendido Parakeet (a) y Canary (b)."""
+    a, b = (re.sub(r"([¿¡])\s+", r"\1", FIREFOX.sub("Firefox", t)).strip() for t in (a, b))
+    if not a or REPETIDO.search(a):     # Parakeet calla con el ruido; Canary se inventa cosas
+        return Dicho("")
+    if b and not REPETIDO.search(b) and INGLES.search(a) and not INGLES.search(b):
+        a, b = b, ""
+    iguales = re.findall(r"\w+", a.lower()) == re.findall(r"\w+", b.lower())
+    return Dicho(a, "" if iguales or REPETIDO.search(b) else b)
+
+
 class Transcriptor:
     def __init__(self, cfg):
         from faster_whisper import WhisperModel
+        self.cfg, self.doble = cfg, None
         self.m = WhisperModel(cfg["whisper"], device="cpu", compute_type="int8", cpu_threads=4,
                               download_root=str(DATOS / "whisper"), local_files_only=True)
+        if cfg["motor"] == "doble":
+            try:
+                self.doble = carga_doble()
+            except Exception as e:
+                print("transcriptor:", repr(e)[:200], "· uso solo Whisper", flush=True)
 
-    def __call__(self, audio):
+    def nombre(self, audio):
+        """Whisper, al que se le puede decir que espere oír «Jarvis»."""
         segs, _ = self.m.transcribe(audio, language="es", beam_size=2, hotwords="Jarvis, Claude, Firefox",
                                     condition_on_previous_text=False, without_timestamps=True)
         return " ".join(s.text.strip() for s in segs
                         if not (s.no_speech_prob > 0.5 and s.avg_logprob < -0.6) and not INVENTADO.match(s.text) and not REPETIDO.search(s.text)).strip()
+
+    def __call__(self, audio):
+        if self.cfg["nube_url"]:
+            try:
+                return Dicho(FIREFOX.sub("Firefox", self.nube(audio)))
+            except Exception as e:          # sin red o sin cuota: en el PC
+                print("transcriptor externo:", repr(e)[:200], flush=True)
+        if not self.doble:
+            return Dicho(self.nombre(audio))
+        a, b = self.doble
+        t = a.recognize(audio, sample_rate=HZ)
+        return elige(t, b.recognize(audio, sample_rate=HZ, language="es", target_language="es") if t.strip() else "")
+
+    def nube(self, audio):
+        import io
+        import wave
+
+        import requests
+        clave = CLAVE_VOZ.read_text().strip()
+        f = io.BytesIO()
+        with wave.open(f, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(HZ)
+            w.writeframes((audio * 32767).clip(-32768, 32767).astype(np.int16).tobytes())
+        r = requests.post(self.cfg["nube_url"].rstrip("/") + "/audio/transcriptions", timeout=(3, 6), allow_redirects=False,
+                          headers={"Authorization": "Bearer " + clave}, files={"file": ("voz.wav", f.getvalue(), "audio/wav")},
+                          data={"model": self.cfg["nube_modelo"], "language": "es", "temperature": "0",
+                                "prompt": "Órdenes a Jarvis: abre Firefox, Spotify, YouTube."})
+        r.raise_for_status()
+        t = r.json()["text"].strip()
+        return "" if INVENTADO.match(t) or REPETIDO.search(t) else t
+
+
+def carga_doble():
+    """Los dos transcriptores locales. Tira de lo ya descargado; si falta, lo descarga."""
+    import onnx_asr
+    import onnxruntime
+    op = onnxruntime.SessionOptions()
+    op.intra_op_num_threads = 4
+    return [onnx_asr.load_model(m, quantization="int8", sess_options=op) for m in ("nemo-parakeet-tdt-0.6b-v3", "nemo-canary-1b-v2")]
 
 
 class Voz:

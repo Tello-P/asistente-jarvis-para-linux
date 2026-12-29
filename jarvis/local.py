@@ -20,6 +20,8 @@ SISTEMA = """Eres Jarvis, el asistente personal del usuario en su PC con Arch Li
 - Si la tarea te supera, dilo y sugiere repetirla diciendo «pregunta a Claude».
 - Tu respuesta final se lee en voz alta: una o dos frases, sin markdown, ni listas, ni emojis.""" + CARACTER
 
+RECIENTE = 1200         # segundos: más atrás ya es otra conversación
+
 
 class Local:
     def __init__(self, cfg, h, mem, ov, cancel):
@@ -95,16 +97,20 @@ class Local:
     def contexto(self, texto):
         """Historial reciente + recuerdos relevantes. Lo variable va al final para
         que Ollama reutilice la caché del prompt."""
-        ult = self.mem.ultimos(4)
+        ult = self.mem.ultimos(4, RECIENTE)
         msgs = [{"role": "system", "content": SISTEMA}]
         msgs += [{"role": "user" if r == "usuario" else "assistant", "content": t[:300 if n < len(ult) - 2 else 1200]}
                  for n, (_, r, t) in enumerate(ult)]
-        sabe = self.mem.recuerdos()[-40:]       # lo que sabe del usuario va siempre
-        fuera = {u[0] for u in ult} | {f[0] for f in sabe}
-        rec = [f"- {t[:250]}" for _, t, _ in sabe] + [f"- {f[3][:250]}" for f in self.mem.buscar(texto, 6, excluir=fuera) if f[2] != "jarvis"]
+        todos = self.mem.recuerdos()
+        sabe = todos[-40:]                      # lo que sabe del usuario va siempre
+        rec = [f"- {t[:250]}" for _, t, _ in sabe]
+        if len(todos) > len(sabe):              # las charlas viejas no: para eso está «buscar»
+            rec += [f"- {f[3][:250]}" for f in self.mem.buscar(texto, 6, tipo="recuerdo", excluir={f[0] for f in sabe})]
         extra = f"[Ahora: {fecha(time.time())}]"
         if rec:
             extra += "\n[Tu memoria, por si es útil:\n" + "\n".join(rec) + "]"
+        if getattr(texto, "otra", ""):
+            extra += f"\n[Otra transcripción del mismo audio: «{texto.otra}»]"
         msgs.append({"role": "user", "content": f"{extra}\n\n{texto}"})
         return msgs
 
