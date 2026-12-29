@@ -22,6 +22,9 @@ from .politica import normaliza
 from .voz import Dicho
 
 
+SILENCIO = DATOS / "silenciado"          # si existe, Jarvis no escucha
+
+
 def es_si(t):
     t = re.sub(r"[^\w\s]", "", normaliza(t)).strip()
     return bool(re.match(r"(si|vale|claro|adelante|hazlo|confirmo|confirmado|ok|okay|de acuerdo|dale)\b", t)) and not re.search(r"\bno\b", t)
@@ -121,6 +124,7 @@ class Nucleo:
             _claude.SISTEMA += ENTONACION
         self.interrumpir = self.cfg["voz"]["interrumpir"]
         self.micro_antes = None
+        self.silenciado = SILENCIO.exists()     # sigue así aunque se reinicie
         self.cancel = threading.Event()
         self.cola = queue.Queue()
         self.ocupado = False
@@ -157,6 +161,7 @@ class Nucleo:
     # ---- entrada ----
     falsa = False                   # en esta respuesta ya se ha callado una vez por un ruido
     interrumpir = True              # la voz puede cortarle y el micro sigue abierto tras responder
+    silenciado = False              # no escucha nada, ni su nombre, hasta que se quite
     dudando = False                 # se ha callado porque alguien hablaba y aún no sabe qué quiere
 
     def pon_pausa(self, v):
@@ -178,7 +183,22 @@ class Nucleo:
         return True
 
     def pausado(self):
-        return time.time() < self.pausa
+        return self.silenciado or time.time() < self.pausa
+
+    def pon_silencio(self, v):
+        """Deja de oír del todo. Solo se quita a mano; las respuestas y los avisos siguen sonando."""
+        self.silenciado = v
+        if v:
+            SILENCIO.touch()
+            self.abierta, self.a_medias = False, ""
+            if self.dudando:
+                self.reanuda()
+        else:
+            SILENCIO.unlink(missing_ok=True)
+        t = "Micro silenciado: no te oigo" if v else "Te vuelvo a oír"
+        self.ov.log("hace", t)
+        if not self.ocupado:
+            self.ov.estado("listo", t, ms=3000)
 
     def atento(self):
         if self.ocupado and not self.interrumpir and not self.cortado:
@@ -282,6 +302,8 @@ class Nucleo:
     def transcribe(self):
         while True:
             audio, desde = self.frases.get()
+            if self.silenciado:
+                continue
             try:
                 from .voz import nivel
                 if desde is None:
@@ -376,6 +398,9 @@ class Nucleo:
     def escucha(self):
         if not self.oido:
             return "La voz está desactivada"
+        if self.silenciado:
+            self.ov.estado("listo", "Micro silenciado: quítalo con el atajo", ms=3000)
+            return "El micro está silenciado: jarvis silencio no"
         self.despierta()
         return "Escuchando"
 
@@ -490,7 +515,7 @@ class Nucleo:
 
     def mira_avisos(self, arranque):
         hablando = self.oido and self.oido.seg.segundos
-        if self.ocupado or hablando or self.a_medias or self.pausado() or not self.cola.empty() or not self.frases.empty():
+        if self.ocupado or hablando or self.a_medias or time.time() < self.pausa or not self.cola.empty() or not self.frases.empty():
             return                      # no interrumpe: lo dice en cuanto haya un hueco
         a = self.mem.aviso_pendiente(arranque)
         if a:
@@ -507,7 +532,7 @@ class Nucleo:
             self.di(t)
         finally:
             self.mem.aviso_dado(a.id)
-        if self.oido and self.interrumpir:
+        if self.oido and self.interrumpir and not self.silenciado:
             self.abierta = True         # puede contestar sin decir el nombre
         return ""
 
@@ -574,6 +599,10 @@ class Nucleo:
             return {"texto": "En pausa"}
         if op == "sigue":
             return {"texto": "Sigo" if self.reanuda() else "No estaba en pausa"}
+        if op == "silencio":        # sin texto, cambia al contrario
+            v = m.get("texto", "").strip().lower()
+            self.pon_silencio(not self.silenciado if not v else v in ("si", "sí", "on"))
+            return {"texto": "Micro silenciado" if self.silenciado else "Micro abierto"}
         if op == "interrumpir":     # sin texto, cambia al contrario
             v = m.get("texto", "").strip().lower()
             self.pon_interrumpir(not self.interrumpir if not v else v in ("si", "sí", "on"))
@@ -636,6 +665,6 @@ class Nucleo:
             threading.Thread(target=self.transcribe, daemon=True).start()
             self.oido.arranca()
         signal.signal(signal.SIGTERM, lambda *_: (self.para(), self.eco and self.eco.quita(), self.micro_antes and volumen_micro(self.micro_antes), SOCKET.unlink(missing_ok=True), os._exit(0)))
-        self.ov.estado("listo", "Jarvis en marcha" + (" · di «hey Jarvis»" if self.oido else ""), ms=4000)
+        self.ov.estado("listo", "Jarvis en marcha" + (" · micro silenciado" if self.silenciado else " · di «hey Jarvis»" if self.oido else ""), ms=4000)
         print("Jarvis en marcha", file=sys.stderr, flush=True)
         srv.serve_forever()

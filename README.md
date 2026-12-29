@@ -21,6 +21,7 @@ Lo que le digas mal transcrito es la causa más habitual de que haga cosas raras
 
 | Atajo | |
 |---|---|
+| `$mod+F6` | silencia tu micro para Jarvis, o lo vuelve a abrir. Se queda así aunque lo reinicies |
 | `$mod+F7` | enciende o apaga Jarvis |
 | `$mod+F8` | activa o desactiva que la voz le interrumpa (modo charla) |
 | `$mod+F9` / `$mod+F10` | no / sí a una confirmación |
@@ -48,6 +49,8 @@ No arranca con la sesión. Si lo quieres así, quita la `#` de la línea `exec` 
 Tras responder, el micro sigue abierto 30 s para que contestes sin repetir su nombre.
 
 **Modo charla.** Para hablar con alguien en la habitación. Mientras Jarvis trabaja o habla ignora las voces, y al terminar cierra el micro, salvo que te haya hecho una pregunta. Diciendo «hey Jarvis» le cortas igualmente. Para que arranque así: `interrumpir = false`.
+
+**Micro silenciado** (`$mod+F6`). No te oye en absoluto, ni «hey Jarvis», hasta que vuelvas a pulsarlo. Sigue hablando y dando los avisos; a sus preguntas contesta con `$mod+F9` y `$mod+F10`.
 
 ## Quién piensa
 

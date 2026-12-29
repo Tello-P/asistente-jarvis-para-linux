@@ -192,6 +192,14 @@ class Oido:
     def _bucle(self):
         while True:
             try:
+                if self.n.silenciado:       # ni siquiera lee el micro
+                    if self.p:
+                        self.p.kill()
+                        self.p.wait()
+                        self.p = None
+                    self.seg.reinicia()
+                    time.sleep(0.2)
+                    continue
                 self._paso(self._lee())
             except Exception as e:
                 print("oído:", repr(e), flush=True)

@@ -61,6 +61,7 @@ J="$HOME/.local/bin/jarvis"; ENTORNO="systemctl --user import-environment DISPLA
 cat > "$CONF/i3.conf" <<EOF
 # Para que arranque con i3, quita la # de la línea siguiente:
 #exec --no-startup-id $ENTORNO && systemctl --user restart jarvis
+bindsym $MOD+F6 exec --no-startup-id $J silencio
 bindsym $MOD+F7 exec --no-startup-id "systemctl --user is-active -q jarvis && $J cierra || { $ENTORNO; systemctl --user start jarvis; }"
 bindsym $MOD+F8 exec --no-startup-id $J interrumpir
 bindsym $MOD+F9 exec --no-startup-id $J no
@@ -69,7 +70,7 @@ bindsym $MOD+F11 exec --no-startup-id $J escucha
 bindsym $MOD+F12 exec --no-startup-id $J para
 EOF
 if [ -f "$I3" ] && ! grep -qF "jarvis/i3.conf" "$I3"; then
-  read -rp "¿Añado una línea a $I3 para los atajos $MOD+F7..F12? [s/N] " r
+  read -rp "¿Añado una línea a $I3 para los atajos $MOD+F6..F12? [s/N] " r
   if [[ "$r" =~ ^[sS] ]]; then
     cp "$I3" "$I3.antes-de-jarvis"
     printf '\ninclude %s\n' "$CONF/i3.conf" >> "$I3"

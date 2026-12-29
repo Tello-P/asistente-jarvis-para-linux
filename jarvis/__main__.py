@@ -6,6 +6,7 @@ jarvis di "texto"      orden escrita
 jarvis escucha         escucha sin palabra clave
 jarvis para            parada de emergencia
 jarvis calla | sigue   pausa la voz y la reanuda donde iba
+jarvis silencio [si|no]      no te oye hasta que lo quites, ni al reiniciar
 jarvis interrumpir [si|no]   que la voz pueda cortarle o no (sin nada, cambia)
 jarvis cierra          apaga Jarvis (systemctl --user start jarvis lo abre)
 jarvis si | no         responde a una confirmación
@@ -26,7 +27,7 @@ def main():
     if op == "demonio":
         from .nucleo import Nucleo
         Nucleo().sirve()
-    elif op in ("di", "escucha", "para", "calla", "sigue", "cierra", "si", "no", "estado", "interrumpir"):
+    elif op in ("di", "escucha", "para", "calla", "sigue", "cierra", "si", "no", "estado", "interrumpir", "silencio"):
         from .cliente import pide
         try:
             r = pide({"op": op, "texto": " ".join(a[1:])}, espera=1800)

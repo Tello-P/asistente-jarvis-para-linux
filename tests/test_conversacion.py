@@ -383,3 +383,16 @@ def test_dos_versiones(n):
     t = n.cola.get_nowait(); assert t == "Abre es popi" and t.otra == "Abre Spotify"
     n.confirmacion = queue.Queue()
     n.entiende(Dicho("Sí", "No"), time.time()); assert n.confirmacion.get_nowait() is False   # ante la duda, no
+
+
+def test_silenciado_hasta_que_se_quite(n, tmp_path, monkeypatch):
+    monkeypatch.setattr(N, "SILENCIO", tmp_path / "s")
+    n.oido, n.pausa = S(seg=S(segundos=0)), 0
+    n.abre()
+    assert n.atiende({"op": "silencio"}) == {"texto": "Micro silenciado"}
+    assert n.pausado() and not n.abierta and N.SILENCIO.exists()        # el archivo lo mantiene al reiniciar
+    n.escucha(); assert not n.abierta                                   # ni con el atajo de escuchar
+    n.mem = S(aviso_pendiente=lambda a: (1, "x", None, ""))
+    n.mira_avisos(0); assert not n.cola.empty()                         # los avisos sí suenan
+    assert n.atiende({"op": "silencio"}) == {"texto": "Micro abierto"}
+    assert not n.pausado() and not N.SILENCIO.exists()
