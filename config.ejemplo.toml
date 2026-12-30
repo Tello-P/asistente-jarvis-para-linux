@@ -36,6 +36,7 @@
 # medias_s = 5             # espera extra si dejas la frase a medias («…y que además»)
 # conversacion_s = 30      # segundos con el micro abierto tras responder
 # cancelar_eco = true      # false si notas problemas de sonido
+# atenua = 25              # % en que queda la música y lo demás mientras habla; 100 = no tocarlo
 # activa = true
 
 [nube]

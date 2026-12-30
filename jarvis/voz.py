@@ -1,4 +1,5 @@
 """Oír y hablar: openWakeWord + Whisper + Piper, con audio por PipeWire/PulseAudio."""
+import json
 import os
 import queue
 import re
@@ -39,6 +40,44 @@ def volumen_micro(v):
         return int(antes[1]) if antes else None
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+class Atenuador:
+    """Baja todo lo demás que suena mientras Jarvis habla y luego lo deja como estaba."""
+
+    def __init__(self, queda=25):
+        self.queda, self.antes, self.cerrojo = queda, {}, threading.Lock()
+
+    def baja(self):
+        with self.cerrojo:
+            if self.antes or self.queda >= 100:
+                return
+            try:
+                r = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, text=True,
+                                   timeout=3, env={**os.environ, "LC_ALL": "C.UTF-8"})
+                for x in json.loads(r.stdout):
+                    p = x.get("properties", {})
+                    # La voz de Jarvis: la salida del cancelador de eco o, sin él, su pacat.
+                    if p.get("media.name") == "Echo-Cancel Playback" or p.get("application.process.binary") == "pacat":
+                        continue
+                    vol = [c["value"] for c in x["volume"].values()]
+                    self.antes[str(x["index"])] = vol
+                    self._pon(x["index"], [v * self.queda // 100 for v in vol])
+            except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+                pass
+
+    def sube(self):
+        with self.cerrojo:
+            for i, vol in self.antes.items():
+                try:
+                    self._pon(i, vol)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            self.antes = {}
+
+    @staticmethod
+    def _pon(i, vol):
+        subprocess.run(["pactl", "set-sink-input-volume", str(i), *map(str, vol)], capture_output=True, timeout=3)
 
 
 class CancelaEco:
@@ -484,6 +523,7 @@ class Voz:
             print(f"Voz {clase.__name__} no disponible ({e}); uso Piper", flush=True)
             self.v = Piper(cfg)
         self.procs, self.entrada = [], None
+        self.atenuador = Atenuador(cfg.get("atenua", 25))
         self.callado = self.pausada = False
         self.t_pausa = None         # cuándo se ha cortado lo que sonaba
 
@@ -551,6 +591,7 @@ class Voz:
                         return True, len(audio)
                     break
                 if not self.procs:
+                    self.atenuador.baja()
                     self._abre()
                     self.desde, self.hablando = time.time(), True
                     if self.t_pausa or self.callado:
@@ -565,6 +606,7 @@ class Voz:
                 return True, pos
         finally:
             self._mata()
+            self.atenuador.sube()
             if self.hablando:
                 self.fin, self.hablando = time.time(), False
         # Lo enviado va por delante de lo que ha sonado: se vuelve a donde iba, repitiendo un poco.
@@ -597,6 +639,7 @@ class Voz:
     def calla(self):
         self.callado = True
         self._mata()
+        self.atenuador.sube()
 
     def _mata(self):
         for p in list(self.procs):

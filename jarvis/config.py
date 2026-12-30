@@ -75,6 +75,7 @@ DEFECTO = {
         "conversacion_s": 30,   # sigue escuchando este tiempo tras su última respuesta
         "cancelar_eco": True,   # para poder cortarle hablando encima, sin auriculares
         "hablar_max": 400,      # caracteres que lee en alto; el resto, en el panel
+        "atenua": 25,           # % en que queda lo demás que suena mientras habla; 100 = no tocarlo
     },
     "nube": {
         "activa": True,         # sin clave (`jarvis clave`) se usa solo el modelo local

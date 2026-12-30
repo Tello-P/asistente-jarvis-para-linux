@@ -216,6 +216,7 @@ def voz_falsa(V):
     v.cfg, v.salida, v.procs, v.entrada, v.fin, v.t_pausa = {"hablar_max": 99}, [], [], None, 0, None
     v.callado = v.pausada = v.activa = v.hablando = False
     v.pronuncia = lambda t: t
+    v.atenuador = V.Atenuador(100)
     return v
 
 

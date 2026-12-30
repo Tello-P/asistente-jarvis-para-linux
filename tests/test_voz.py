@@ -78,3 +78,27 @@ def test_transcriptor_externo(monkeypatch, tmp_path):
         raise requests.ConnectionError
     monkeypatch.setattr(requests, "post", cae)
     assert t(a) == "en local"
+
+
+def test_baja_la_musica_al_hablar_y_la_deja_como_estaba(monkeypatch):
+    import json
+
+    from jarvis import voz as V
+    puestos = []
+    lista = [{"index": 1, "volume": {"l": {"value": 60000}, "r": {"value": 40000}}, "properties": {"media.name": "YouTube"}},
+             {"index": 2, "volume": {"m": {"value": 65536}}, "properties": {"application.process.binary": "pacat"}}]
+
+    def run(a, **k):
+        if "list" in a:
+            return type("R", (), {"stdout": json.dumps(lista)})
+        puestos.append(a[2:])
+    monkeypatch.setattr(V.subprocess, "run", run)
+    x = V.Atenuador(25)
+    x.baja()
+    x.baja()                            # ya está baja: no la baja dos veces
+    assert puestos == [["1", "15000", "10000"]]
+    x.sube()
+    x.sube()
+    assert puestos[1:] == [["1", "60000", "40000"]]
+    V.Atenuador(100).baja()
+    assert len(puestos) == 2
