@@ -32,6 +32,7 @@
 # dormir_min = 20          # minutos sin usarse para soltar ~1 GB de memoria; 0 = nunca
 # adelanta_s = 0.3         # pausa con la que ya va pensando
 # pausa_s = 0.6            # con esta pausa se pone en marcha
+# pausa_larga_s = 2.5      # si llevas rato hablando, espera este silencio antes de contestar o actuar; súbelo si aún te corta
 # silencio_s = 1.5         # si sigues hablando antes de esto, junta las dos partes
 # medias_s = 5             # espera extra si dejas la frase a medias («…y que además»)
 # conversacion_s = 30      # segundos con el micro abierto tras responder

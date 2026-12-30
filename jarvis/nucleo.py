@@ -99,6 +99,7 @@ def suena_a(t, dicho):
     return es_eco(t, dicho) or any(difflib.SequenceMatcher(None, x, y[i:i + len(x) + 4], False).ratio() >= 0.52 for i in range(max(1, len(y) - len(x) // 2)))
 
 
+LARGA = 12          # palabras: quien lleva tantas suele hacer pausas para pensar
 VOLUMEN = 0.02      # voz normal cerca del micro, hasta conocer la del usuario
 PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local|en privado)\b[\s,:.]*", re.I)
 
@@ -161,6 +162,7 @@ class Nucleo:
     tareas = locucion = oido = quien = pronuncia = recetas = None
     pantalla = relevo = claude = None
     por_decidir = None              # la frase por la que un encargado está quieto, hasta saber qué quería
+    terminada, t_cierre = False, 0.0        # ha cerrado la conversación en plena respuesta, y cuándo
     en_privado = False              # la orden en curso no puede salir del PC
     respondiendo = False                # la tarea ya está hecha: solo falta decirlo
     por_voz = 0.0                   # cuándo se oyó la orden en curso; 0 = no vino de la voz
@@ -267,6 +269,8 @@ class Nucleo:
     def atento(self):
         if self.ocupado and not self.interrumpir and not self.cortado:
             return bool(self.confirmacion)      # solo «hey Jarvis»; a una pregunta sí se le contesta
+        if self.terminada:
+            return self.abierta or bool(self.confirmacion)
         return self.abierta or self.ocupado or bool(self.confirmacion)
 
     def pon_interrumpir(self, v):
@@ -286,7 +290,17 @@ class Nucleo:
 
     def cierra(self):
         self.abierta, self.a_medias = False, ""
+        self.afloja()
         self.ov.estado("listo", "Di «hey Jarvis» para volver a hablar", ms=2500)
+
+    def termina(self):
+        """Acaba la conversación: se calla y deja de escuchar hasta que lo llamen. Los encargos siguen."""
+        self.terminada, self.t_cierre = self.ocupado, time.time()
+        self.dudando = self.cortado = False
+        if self.voz:
+            self.voz.calla()
+            self.ov("pausado", valor=False)
+        self.cierra()
 
     def despierta(self):
         if self.ocupado:                # se calla para escuchar; la tarea sigue
@@ -460,18 +474,40 @@ class Nucleo:
         else:
             self.cola.put(("aviso", types.SimpleNamespace(orden="aprender la voz del usuario"), "Listo. A partir de ahora solo le haré caso a usted; «para» lo atenderé de cualquiera."))
 
-    def asienta(self):
-        """Las órdenes instantáneas esperan a la pausa completa, por si el usuario sigue hablando."""
+    def sigue_hablando(self):
+        """¿Está hablando el usuario, o falta por entender algo que acaba de decir?"""
+        return bool(self.oido and self.oido.seg.segundos or not self.frases.empty() or self.pensando_frase)
+
+    def margen(self, t):
+        """Segundos de silencio, desde que se cortó la frase, para darla por terminada."""
+        v = self.cfg["voz"]
+        if inacabada(t):
+            return v["medias_s"]
+        return v["pausa_larga_s"] - v["adelanta_s"] if len(t.split()) >= LARGA else 0
+
+    def continua(self, t, cuando, desde):
+        """¿Lo que empezó a decir en `desde` es la continuación de `t`, cortada en `cuando`?"""
+        return desde - cuando < max(self.cfg["voz"]["silencio_s"], self.margen(t) + 1)
+
+    def asienta(self, minimo=None):
+        """Antes de actuar o contestar: espera a que el usuario haya terminado. Mientras, ya se va pensando.
+        minimo: por defecto, la pausa completa de las órdenes instantáneas."""
         if not self.por_voz:
             return
-        limite = self.por_voz + self.cfg["voz"]["pausa_s"] - self.cfg["voz"]["adelanta_s"]
-        while time.time() < limite or self.oido and self.oido.seg.segundos or not self.frases.empty() or self.pensando_frase:
-            if self.cancel.wait(0.02):
+        v = self.cfg["voz"]
+        limite = self.por_voz + max(v["pausa_s"] - v["adelanta_s"] if minimo is None else minimo, self.margen(self.actual))
+        tope, callado = time.time() + v["max_frase_s"], 0
+        while callado < 2:              # dos veces seguidas: entre oír la frase y apuntarla hay un instante
+            # En modo charla, lo que se oye mientras trabaja no es para él.
+            callado = 0 if time.time() < limite or self.interrumpir and self.sigue_hablando() and time.time() < tope else callado + 1
+            if self.cancel.wait(0.02 if callado < 2 else 0):
                 raise Cancelado()
 
     def entiende(self, t, desde, anterior=0.0):
         """Decide qué hacer con una frase oída."""
         otra = getattr(t, "otra", "")
+        if desde < self.t_cierre:
+            return                      # lo dijo antes de cerrar la conversación
         if self.ocupado and not self.interrumpir and not self.cortado and not self.confirmacion:
             return                      # habla con otra persona
         if otra and SOLO_CORTE.fullmatch(normaliza(otra)) and not es_si(t):
@@ -531,13 +567,19 @@ class Nucleo:
                     or len(palabras(t).split()) < 2 and not rapidas.intenta(t, None):
                 self.ov.log("oye", f"{t}  (sigo con lo mío; di «para» para cortarme)")
                 return
-            if self.actual and not self.respondiendo and not self.h.actuado and not self.voz.hablando and self.cola.empty() \
-                    and desde - anterior < self.cfg["voz"]["silencio_s"]:
+            if self.actual and not self.respondiendo and not self.h.actuado and not self.voz.hablando and all(map(self.es_aviso, list(self.cola.queue))) \
+                    and self.continua(self.actual, anterior, desde):
                 junto = f"{self.actual.rstrip(' .…')} {t}"      # no había terminado de hablar: se junta
+                if self.por_decidir is self.actual:
+                    self.por_decidir = junto
                 self.fusion = True
-                self.para()
-                self.abre()
-                self.cola.put(junto)
+                self.corrige(None if inacabada(junto) else junto)
+                if inacabada(junto):        # y aún no ha terminado
+                    self.ov.log("oye", f"{junto}  (sigue, te espero)")
+                    self.t_medias = time.time() + self.cfg["voz"]["medias_s"]
+                    self.a_medias = junto
+                return
+            if self.junta_en_cola(t, desde):
                 return
             if self.voz.pausada:
                 self.voz.calla()                # en pausa bloquearía la cola
@@ -553,15 +595,53 @@ class Nucleo:
             self.abre()
             return
         if self.a_medias:
-            t, otra, self.a_medias = f"{self.a_medias.rstrip(' .…')} {t}", "", ""
+            junto = f"{self.a_medias.rstrip(' .…')} {t}"
+            if self.por_decidir is self.a_medias:
+                self.por_decidir = junto
+            t, otra, self.a_medias = junto, "", ""
         if inacabada(t):
             self.ov.log("oye", f"{t}  (sigue, te espero)")
             self.abre()
             self.t_medias = time.time() + self.cfg["voz"]["medias_s"]
             self.a_medias = t
             return
-        t = Dicho(t, otra)
-        self.cola.put(("voz", self.t_frase, t) if self.t_frase else t)
+        d = Dicho(t, otra)
+        if self.por_decidir is t:
+            self.por_decidir = d
+        self.cola.put(self.de_voz(d))
+
+    def de_voz(self, t):
+        """Para la cola: la frase y cuándo se oyó, si vino de la voz."""
+        return ("voz", self.t_frase, t) if self.t_frase else t
+
+    @staticmethod
+    def es_aviso(x):
+        """Lo de la cola que dice Jarvis por su cuenta, no el usuario."""
+        return isinstance(x, Aviso) or isinstance(x, tuple) and x[0] == "aviso"
+
+    def junta_en_cola(self, t, desde):
+        """Si es la continuación de lo último que ha dicho y espera turno, se le añade."""
+        with self.cola.mutex:
+            i, u = next(((i, x) for i, x in reversed(list(enumerate(self.cola.queue))) if not self.es_aviso(x)), (0, None))
+            if not (isinstance(u, tuple) and u[0] == "voz" and self.continua(u[2], u[1], desde)):
+                return False
+            junto = f"{u[2].rstrip(' .…')} {t}"
+            if self.por_decidir is u[2]:
+                self.por_decidir = junto
+            self.cola.queue[i] = ("voz", self.t_frase, junto)
+        self.ov.log("oye", f"{junto}  (en cola)")
+        return True
+
+    def afloja(self):
+        """El encargado que estaba quieto sigue, salvo que quede por atender la frase por la que se paró."""
+        p = self.por_decidir
+        if p is not None:
+            with self.cola.mutex:
+                if p is self.a_medias or any(x is p or isinstance(x, tuple) and x[-1] is p for x in self.cola.queue):
+                    return
+        self.por_decidir = None
+        if self.tareas:
+            self.tareas.suelta()
 
     def frena(self, t, hablaba):
         """Parar o corregir lo que hace un encargado en la pantalla. False si la frase no va de eso."""
@@ -638,21 +718,22 @@ class Nucleo:
         self.claude.corta()
 
     def corrige(self, orden):
-        """Corta la tarea en curso y aplica la corrección, sin perder lo que esperaba turno."""
+        """Corta lo que esté pensando y pone esto delante, sin perder lo que esperaba turno."""
         espera = []
         while not self.cola.empty():
             espera.append(self.cola.get_nowait())
         self.para()
         self.abre()
-        for x in [orden, *espera]:
+        for x in [*([self.de_voz(orden)] if orden else []), *espera]:
             self.cola.put(x)
 
     # ---- salida ----
     def habla(self, trozo):
         """Claude escribe su respuesta: se va diciendo sin esperar al final."""
-        if not self.voz or self.cancel.is_set():
+        if not self.voz or self.cancel.is_set() or self.terminada and not self.locucion:
             return
         if not self.locucion:
+            self.asienta(0)
             from .voz import Locucion
             self.ov.estado(*(EN_PAUSA if self.voz.pausada else ("hablando", "Hablando")))
             self.locucion = Locucion(self.voz, self.pronuncia.aprende)
@@ -676,7 +757,7 @@ class Nucleo:
                 return                          # ya está dicho
         if texto:
             self.ov.log("dice", texto)
-            if self.voz and not self.cancel.is_set():
+            if self.voz and not self.cancel.is_set() and not self.terminada:
                 self.ov.estado(*(EN_PAUSA if self.voz.pausada else ("hablando", "Hablando")))
                 self.voz.decir(texto)
 
@@ -688,7 +769,7 @@ class Nucleo:
                 raise Cancelado()
         try:
             # Una tarea de fondo espera a que Jarvis y el usuario acaben lo que estén haciendo.
-            while tarea and (self.ocupado or not self.cola.empty() or self.oido and self.oido.seg.segundos):
+            while tarea and (self.ocupado or not self.cola.empty() or self.sigue_hablando() or self.a_medias):
                 if cancel.wait(0.2):
                     raise Cancelado()
             self.pon_pausa(False)           # la pregunta tiene que oírse
@@ -861,6 +942,7 @@ class Nucleo:
             texto = texto[m.end():].strip()
             if not texto:
                 return "Dime qué hago en local."
+            self.asienta(0)
             self.en_privado = True
             try:
                 r = rapidas.intenta(texto, self.h)
@@ -882,6 +964,7 @@ class Nucleo:
                 r = self.piensa(tarea)
                 de_claude = self.claude.lista() and not self.claude.fue_opus
             else:                       # no es el cerebro principal: se le encarga directamente a él
+                self.asienta(0)
                 self.h.lanzadas.append(self.tareas.lanza(tarea, tarea[:45], sitio="pantalla", con_claude=True, opus=self.dificil(texto)))
                 r = "Se lo paso a Claude."
         else:
@@ -893,6 +976,7 @@ class Nucleo:
             if r is None and self.tareas and DE_FONDO.search(texto):
                 t = DE_FONDO.sub(" ", texto).strip(" ,.")
                 if len(t.split()) > 1:
+                    self.asienta(0)
                     self.tareas.lanza(t[0].upper() + t[1:], re.sub(r"\s*\b(?:de|en|desde)?\s*https?://(?:www\.)?([^/\s:]+)\S*", r" de \1", t).capitalize())
                     r = "Me pongo con ello. Le aviso al terminar."
             if r is None and self.recetas and (pasos := self.recetas.busca(texto)):
@@ -984,7 +1068,7 @@ class Nucleo:
             self.di(t)
         finally:
             self.mem.aviso_dado(a.id)
-        if self.oido and self.interrumpir and not self.silenciado:
+        if self.oido and self.interrumpir and not self.silenciado and not self.terminada:
             self.abierta = True         # puede contestar sin decir el nombre
         return ""
 
@@ -994,7 +1078,7 @@ class Nucleo:
             self.ocupado = True
             self.cancel.clear()
             self.pon_pausa(False)
-            self.falsa = self.respondiendo = False
+            self.falsa = self.respondiendo = self.terminada = False
             self.h.actuado = self.fusion = False
             self.h.lanzadas = []
             self.por_voz = 0.0
@@ -1010,6 +1094,8 @@ class Nucleo:
             try:
                 self.actual = "" if isinstance(t, Aviso) else t
                 r = self.da_aviso(t) if isinstance(t, Aviso) else self.procesa(t)
+                if r and not self.locucion:
+                    self.asienta(0)
                 self.respondiendo = True
                 self.di(r)
                 self.ov.estado("listo", "Listo")
@@ -1041,9 +1127,7 @@ class Nucleo:
                 if self.abierta:
                     self.abre()                 # empieza a contar el silencio
                 self.actual = ""
-                if self.tareas and (self.por_decidir is None or self.por_decidir is t):
-                    self.por_decidir = None
-                    self.tareas.suelta()        # ya ha decidido: lo que no haya cambiado, sigue
+                self.afloja()                   # ya ha decidido: lo que no haya cambiado, sigue
                 self.cortado = self.ocupado = False
                 self.claude.precalienta()
                 if respuesta:
@@ -1052,9 +1136,13 @@ class Nucleo:
     def cuenta(self, tarea, texto, repetido=False):
         self.respondiendo = True
         try:
-            while self.oido and (self.oido.seg.segundos or self.pensando_frase):       # que acabe de hablar
+            # Que acabe de hablar, también si solo ha hecho una pausa.
+            while self.oido and (self.sigue_hablando() or self.a_medias and time.time() < self.t_medias):
                 if self.cancel.wait(0.05):
                     break
+            if self.oido and any(isinstance(x, tuple) and x[0] == "voz" for x in list(self.cola.queue)):
+                self.cola.put(("aviso", tarea, texto, repetido))        # primero, lo que acaba de decir
+                return
             if not repetido and not getattr(tarea, "privada", False):
                 self.mem.turno(f"[encargo] {tarea.orden}", sin_animo(texto) or "Hecho.")
             self.di(texto)
@@ -1063,7 +1151,7 @@ class Nucleo:
         except Exception as e:
             print("aviso:", repr(e), file=sys.stderr, flush=True)
         finally:
-            if self.oido and not self.silenciado and sin_animo(texto or "").rstrip().endswith("?"):
+            if self.oido and not self.silenciado and not self.terminada and sin_animo(texto or "").rstrip().endswith("?"):
                 self.abierta = True             # pregunta algo: puede contestar sin decir el nombre
             if self.abierta:
                 self.abre()
@@ -1133,6 +1221,9 @@ class Nucleo:
             v = m.get("texto", "").strip().lower()
             self.pon_interrumpir(not self.interrumpir if not v else v in ("si", "sí", "on"))
             return {"texto": "Interrupciones " + ("activadas" if self.interrumpir else "desactivadas")}
+        if op == "termina":         # botón «Cerrar» del panel
+            self.termina()
+            return {"texto": "Conversación cerrada"}
         if op == "cierra":          # salida limpia: systemd no lo vuelve a abrir
             threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
             return {"texto": "Cerrando"}

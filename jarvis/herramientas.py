@@ -179,6 +179,8 @@ class Herramientas:
         directa: la pide el propio programa, no un modelo."""
         if not directa and nombre not in self.lista("claude" if claude else nube):
             return f"Error: no existe la herramienta {nombre}", None
+        if self.papel == "coordinador" and nombre not in SIN_EFECTO and not directa and self.n:
+            self.n.asienta(0)           # que no encargue media frase
         vuelta = self.vuelta
         with self.lock:
             self.aguanta()

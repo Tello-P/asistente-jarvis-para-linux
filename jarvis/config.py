@@ -69,6 +69,7 @@ DEFECTO = {
         "solo_mi_voz": 0.45,    # parecido que se exige si le has enseñado tu voz («aprende mi voz»)
         "adelanta_s": 0.3,      # con esta pausa ya va pensando la respuesta...
         "pausa_s": 0.6,         # ...y con esta actúa, si la frase suena completa
+        "pausa_larga_s": 2.5,   # ...pero si llevas rato hablando, no contesta ni actúa hasta que calles esto
         "silencio_s": 1.5,      # si sigues hablando antes de esto, junta las dos partes
         "medias_s": 5,          # si la frase queda a medias («…y que además»), espera esto a que sigas
         "max_frase_s": 40,

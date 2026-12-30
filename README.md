@@ -59,6 +59,10 @@ No arranca con la sesión. Si lo quieres así, quita la `#` de la línea `exec` 
 
 Tras responder, el micro sigue abierto 30 s para que contestes sin repetir su nombre.
 
+**Botón «Cerrar»** del panel: Jarvis se calla y deja de escucharte hasta que lo llames («hey Jarvis»). No se apaga y los encargos siguen. Para apagarlo, `$mod+F7` o «apágate».
+
+**Si hablas largo** puedes parar a pensar: a partir de unas 12 palabras no contesta ni actúa hasta que calles 2,5 s (`pausa_larga_s`), y si sigues lo junta todo. Las órdenes cortas no esperan.
+
 **Modo charla.** Para hablar con alguien en la habitación. Mientras Jarvis trabaja o habla ignora las voces, y al terminar cierra el micro, salvo que te haya hecho una pregunta. Diciendo «hey Jarvis» le cortas igualmente. Para que arranque así: `interrumpir = false`.
 
 **Micro silenciado** (`$mod+F6`). No te oye en absoluto, ni «hey Jarvis», hasta que vuelvas a pulsarlo. Sigue hablando y dando los avisos; a sus preguntas contesta con `$mod+F9` y `$mod+F10`.

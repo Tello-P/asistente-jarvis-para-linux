@@ -491,3 +491,35 @@ def test_resultado_callado_a_medias_se_dice_al_acabar(n, tapada):
     n.locucion = S(todo="He abierto el informe.", termina=lambda: None)
     n.di("He abierto el informe.")
     assert dicho == (["He abierto el informe."] if tapada else [])
+
+
+@pytest.mark.parametrize("ocupado", [False, True])
+def test_boton_cerrar_acaba_la_conversacion_sin_apagar(n, monkeypatch, ocupado):
+    monkeypatch.setattr(N.os, "kill", lambda *a: pytest.fail("se ha apagado"))
+    n.precarga, n.pausa, n.esc = lambda: None, 0, S(t_clic=0)
+    n.voz.pitido, dicho, calladas = lambda: None, [], []
+    n.voz.decir, n.voz.calla = dicho.append, lambda: calladas.append(1)
+    n.abre()
+    n.ocupado = ocupado
+    antes = time.time() - 1
+    n.boton("termina")
+    assert calladas and not n.atento() and not n.cancel.is_set()
+    n.entiende("y otra cosa más que quería", antes); assert n.cola.empty() and not n.atento()     # dicho antes de cerrar
+    if ocupado:
+        n.habla("Y además"); n.di("Y además, esto."); assert not dicho      # ni lo que quedaba de la respuesta
+    n.trans = Oye("Qué tiempo hace hoy"); n.llamado(np.zeros(100)); assert not n.atento()          # no va con él
+    n.trans = Oye("Jarvis, abre Firefox"); n.llamado(np.zeros(100))
+    assert n.atento() and n.abierta and n.cola.get_nowait() == "abre Firefox"
+
+
+def test_tras_cerrar_se_sigue_contando_lo_nuevo(n):
+    dicho = []
+    n.voz.decir, n.claude = dicho.append, S(precalienta=lambda: None, pasos=[])
+    n.h, n.oido, n.mem = S(), S(seg=S(segundos=0)), S(turno=lambda *a: None)
+    n.terminada = True
+    threading.Thread(target=n.trabaja, daemon=True).start()
+    n.avisa(S(orden="x"), "He terminado la descarga.")
+    fin = time.time() + 2
+    while not dicho and time.time() < fin:
+        time.sleep(0.02)
+    assert dicho == ["He terminado la descarga."] and not n.abierta
