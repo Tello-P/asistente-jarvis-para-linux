@@ -6,7 +6,9 @@ jarvis di "texto"      orden escrita
 jarvis escucha         escucha sin palabra clave
 jarvis para            parada de emergencia
 jarvis si | no         responde a una confirmación
-jarvis estado
+jarvis estado          qué está haciendo, también en segundo plano
+jarvis mira            foto de su pantalla virtual
+jarvis navegador [web] abre su navegador para que inicies sesión
 jarvis memoria         lista los recuerdos
 jarvis olvida N        borra el recuerdo N
 jarvis micro           prueba el micro y la palabra clave
@@ -20,7 +22,7 @@ def main():
     if op == "demonio":
         from .nucleo import Nucleo
         Nucleo().sirve()
-    elif op in ("di", "escucha", "para", "si", "no", "estado"):
+    elif op in ("di", "escucha", "para", "si", "no", "estado", "mira", "navegador"):
         from .cliente import pide
         try:
             r = pide({"op": op, "texto": " ".join(a[1:])}, espera=1800)

@@ -38,7 +38,7 @@ def n():
     x.abierta = x.ocupado = x.cortado = False
     x.volumen = 0.1
     x.sin_eco, x.confirmacion, x.vence = True, None, 0
-    x.ov = S(log=lambda *a: None, estado=lambda *a, **k: None)
+    x.ov = type("O", (), {"__call__": lambda *a, **k: None, "log": lambda *a: None, "estado": lambda *a, **k: None})()
     x.voz = S(texto="", fin=0, desde=0, hablando=False, calla=lambda: None, decir=lambda t: None)
     x.para = lambda: x.cancel.set()
     return x
@@ -71,10 +71,13 @@ def test_ocupado(n):
 def test_hablar_encima(n):
     calladas = []
     n.ocupado = n.voz.hablando = True
+    n.voz.texto = "Bebe agua y, si quieres, te miro la previsión del tiempo."
     n.voz.calla = lambda: calladas.append(1)
-    n.oye_voz(0.2, 0.1); assert not calladas
-    n.oye_voz(0.9, 0.01); assert not calladas            # eco flojo
-    n.oye_voz(0.5, 0.1); assert calladas
+    n.oye_voz(0.2, 0.1); n.oye_voz(0.9, 0.01, lambda: "a"); assert not calladas
+    n.oye_voz(0.9, 0.03, lambda: "a"); assert not calladas and n.frases.qsize() == 1      # dudoso: antes lo transcribe
+    assert not n.creible("no ni siquiera está mirado") and not n.creible("sedm")
+    assert n.creible("para") and n.creible("abre firefox por favor")
+    n.oye_voz(0.5, 0.1); assert calladas                # voz clara: al momento
     n.voz.hablando = False
     n.entiende("Mejor dime la hora", time.time())
     assert n.cola.get_nowait() == "Mejor dime la hora"

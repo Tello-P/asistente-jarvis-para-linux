@@ -1,5 +1,6 @@
 """Oír y hablar: openWakeWord + Whisper + Piper, con audio por PipeWire/PulseAudio."""
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -121,7 +122,7 @@ class Oido:
     """Hilo que siempre lee el micro. Dormido solo busca la palabra clave; con la
     conversación abierta o Jarvis trabajando, entrega cada frase que oye.
 
-    `n` es el núcleo: atento(), ocupado, despierta(), oye_voz(segundos, volumen), oye(audio, desde), tic(hay_voz)."""
+    `n` es el núcleo: atento(), ocupado, despierta(), oye_voz(segundos, volumen, audio), oye(audio, desde), tic(hay_voz)."""
     def __init__(self, cfg, n, micro=None):
         from openwakeword.model import Model
         self.cfg, self.n, self.micro = cfg, n, micro
@@ -174,11 +175,12 @@ class Oido:
                 self.seg.reinicia()
             return
         # Para cortarle basta una pausa breve; una orden puede llevar pausas.
-        frase = self.seg.mete(x, 0.45 if self.n.ocupado else self.cfg["silencio_s"])
+        frase = self.seg.mete(x, min(0.45, self.cfg["pausa_s"]) if self.n.ocupado else self.cfg["pausa_s"])
         if frase is not None:
             self.n.oye(frase, time.time() - len(frase) / HZ + 0.5)
         elif self.seg.segundos:
-            self.n.oye_voz(self.seg.segundos, nivel(np.concatenate(self.seg.trozos[-6:]).astype(np.float32) / 32768))
+            self.n.oye_voz(self.seg.segundos, nivel(np.concatenate(self.seg.trozos[-6:]).astype(np.float32) / 32768),
+                           lambda: np.concatenate(self.seg.trozos).astype(np.float32) / 32768)
         self.n.tic(bool(self.seg.segundos))
 
 
@@ -203,7 +205,7 @@ def prueba_micro(cfg):
 INVENTADO = re.compile(r"\W*(¡?suscr[ií]b\w+|subt[ií]tulos|gracias por ver|amara\.org|m[uú]sica\W*$)", re.I)
 
 
-class Transcriptor:
+class Whisper:
     def __init__(self, cfg):
         from faster_whisper import WhisperModel
         self.m = WhisperModel(cfg["whisper"], device="cpu", compute_type="int8", cpu_threads=4,
@@ -214,6 +216,33 @@ class Transcriptor:
                                     condition_on_previous_text=False, without_timestamps=True)
         return " ".join(s.text.strip() for s in segs
                         if not (s.no_speech_prob > 0.5 and s.avg_logprob < -0.6) and not INVENTADO.match(s.text)).strip()
+
+
+PARAKEET = "nemo-parakeet-tdt-0.6b-v3"
+RUIDO = re.compile(r"\W*(mm+|m?hm+|uh+|um+|eh+|ah+|oh+|yeah|okay|yes|thank you|bye)?\W*", re.I)    # lo que saca del ruido
+
+
+class Parakeet:
+    def __init__(self, cfg):
+        import onnx_asr
+        import onnxruntime as rt
+        o = rt.SessionOptions()
+        o.intra_op_num_threads = 4
+        self.m = onnx_asr.load_model(PARAKEET, str(DATOS / "parakeet"), quantization="int8", sess_options=o,
+                                     providers=["CPUExecutionProvider"])
+
+    def __call__(self, audio):
+        t = self.m.recognize(np.asarray(audio, np.float32), sample_rate=HZ).strip()
+        return "" if RUIDO.fullmatch(t) else t
+
+
+def Transcriptor(cfg):
+    if cfg["oido"] == "parakeet":
+        try:
+            return Parakeet(cfg)
+        except Exception as e:
+            print(f"Parakeet no disponible ({e}); uso Whisper", flush=True)
+    return Whisper(cfg)
 
 
 class Voz:
@@ -238,20 +267,25 @@ class Voz:
         return t.strip()
 
     def decir(self, texto):
-        """Bloquea hasta terminar; `calla` lo corta."""
+        """Bloquea hasta terminar; `calla` lo corta. `texto`: una cadena o frases que van llegando."""
         self.callado = False
-        texto = self.limpia(texto)
-        if not texto:
-            return
-        self.texto, self.desde, self.hablando = texto, time.time(), True
+        self.texto, dicho = "", 0
         try:
-            for c in self.v.synthesize(texto):
+            for frase in [texto] if isinstance(texto, str) else texto:
                 if self.callado:
                     break
-                if not self.p:
-                    self.p = subprocess.Popen(["pacat", f"--rate={c.sample_rate}", "--channels=1", "--format=s16le",
-                                               "--client-name=jarvis", *self.salida], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                self.p.stdin.write(c.audio_int16_bytes)
+                frase = self.limpia(frase)
+                if not frase:
+                    continue
+                if dicho and dicho + len(frase) > self.cfg["hablar_max"]:
+                    frase, dicho = "El resto está en pantalla.", 10 ** 9
+                self.texto = f"{self.texto} {frase}".strip()
+                if not self.hablando:
+                    self.desde, self.hablando = time.time(), True
+                self._suena(frase)
+                if dicho >= 10 ** 9:
+                    break
+                dicho += len(frase)
             if self.p and not self.callado:
                 self.p.stdin.close()
                 self.p.wait(timeout=60)
@@ -260,7 +294,17 @@ class Voz:
         finally:
             self.calla()
             self.p = None
-            self.fin, self.hablando = time.time(), False
+            if self.hablando:
+                self.fin, self.hablando = time.time(), False
+
+    def _suena(self, frase):
+        for c in self.v.synthesize(frase):
+            if self.callado:
+                return
+            if not self.p:
+                self.p = subprocess.Popen(["pacat", f"--rate={c.sample_rate}", "--channels=1", "--format=s16le",
+                                           "--client-name=jarvis", *self.salida], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.p.stdin.write(c.audio_int16_bytes)
 
     def calla(self):
         self.callado = True
@@ -278,3 +322,27 @@ class Voz:
             threading.Thread(target=p.wait, daemon=True).start()
         except OSError:
             pass
+
+
+class Locucion:
+    """Dice una respuesta mientras se escribe: recibe trozos de texto y habla por frases."""
+    FRASE = re.compile(r"(.{12,}?[.!?…:])(?=\s)", re.S)
+
+    def __init__(self, voz):
+        self.q, self.resto, self.todo = queue.Queue(), "", ""
+        self.hilo = threading.Thread(target=voz.decir, args=(iter(self.q.get, None),), daemon=True)
+        self.hilo.start()
+
+    def __call__(self, trozo):
+        self.resto += trozo
+        self.todo += trozo
+        while m := self.FRASE.match(self.resto):
+            self.q.put(m[1].strip())
+            self.resto = self.resto[m.end():].lstrip()
+
+    def termina(self):
+        """Dice lo que falte y espera a que acabe."""
+        if self.resto.strip():
+            self.q.put(self.resto.strip())
+        self.q.put(None)
+        self.hilo.join()

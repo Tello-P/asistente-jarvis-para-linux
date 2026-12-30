@@ -15,9 +15,11 @@ DEFECTO = {
         "umbral": 0.35,         # más alto = menos falsos despertares
         "espanol": True,        # reconoce también «hey Jarvis» con acento español
         "umbral_es": 0.6,       # la cancelación de eco baja algo la puntuación
+        "oido": "parakeet",     # "parakeet" (rápido y preciso) o "whisper"
         "whisper": "small",     # tiny / base / small / medium
         "piper": "es_ES-davefx-medium",
-        "silencio_s": 1.5,      # pausa que da la frase por terminada
+        "pausa_s": 0.6,         # con esta pausa empieza ya, si la frase suena completa
+        "silencio_s": 1.5,      # si sigues hablando antes de esto, junta las dos partes
         "medias_s": 5,          # si la frase queda a medias («…y que además»), espera esto a que sigas
         "max_frase_s": 40,
         "conversacion_s": 30,   # sigue escuchando este tiempo tras su última respuesta
@@ -47,20 +49,30 @@ DEFECTO = {
     },
     "claude": {
         "activo": True,
-        "siempre": False,       # True = Claude lo piensa todo; Gemini y el modelo local quedan de reserva
+        "siempre": True,        # Claude lo piensa todo; Gemini y el modelo local quedan de reserva
         "frase": r"\b(?:pregunt\w*|usa|sigue|continua|consulta\w*|llama|pide\w*)\s+(?:a\s+|con\s+)?(?:claude|claud|clod|cloud|clau)\b",
-        "modelo": "",           # vacío = el de tu cuenta; o "sonnet", "opus"...
-        "esfuerzo": "",         # razonamiento: "low", "medium", "high"...; vacío = el normal
+        "modelo": "sonnet",     # vacío = el de tu cuenta
+        "esfuerzo": "medium",   # razonamiento: "low", "medium", "high"...; vacío = el normal
+        "modelo_dificil": "opus",       # al que pasa lo difícil; vacío = nunca
+        "esfuerzo_dificil": "medium",
+        "frase_dificil": r"\b(?:usa|con|pregunt\w*\s+a|pasa\w*\s+a|llama\s+a)\s+opus\b|\bpi[eé]nsa(?:lo|telo)\s+(?:bien|a\s+fondo)\b",
+        "turnos": 15,           # órdenes por sesión antes de empezar otra limpia (gasta menos cuota)
         "usar_api_key": False,  # False = ignora ANTHROPIC_API_KEY y usa tu suscripción
         "max_minutos": 15,
+    },
+    "fondo": {
+        "a_la_vez": 3,          # tareas en segundo plano simultáneas
+        "donde": "virtual",     # navegador de Jarvis: "virtual" (no se ve) o "escritorio" (en el 9, para mirarlo)
+        "programa": "",         # vacío = busca chromium, chrome, brave...
     },
     "seguridad": {
         "confirmar": "riesgo",  # "minimo" (solo borrar, sudo, pagar...), "riesgo" o "siempre"
         "espera_s": 30,         # sin respuesta = no
     },
     "pantalla": {
-        "velocidad": 1600,      # píxeles/segundo del cursor
+        "velocidad": 3000,      # píxeles/segundo del cursor
         "ocr": "spa+eng",
+        "contexto_ventana": True,       # decirle al cerebro el título de la ventana que tienes delante
         "panel": "abajo-derecha",  # abajo-izquierda, arriba-derecha, arriba-izquierda
     },
 }

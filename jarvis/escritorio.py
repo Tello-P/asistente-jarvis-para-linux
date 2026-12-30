@@ -22,22 +22,36 @@ PY_SISTEMA = os.environ.get("JARVIS_PY_SISTEMA", "/usr/bin/python3")
 
 
 class Overlay:
-    def __init__(self, esquina):
-        self.esquina, self.p, self.lock = esquina, None, threading.Lock()
+    def __init__(self, esquina, al_boton=None):
+        self.esquina, self.al_boton, self.p = esquina, al_boton, None
+        self.lock, self.visto = threading.Lock(), threading.Event()
         self._arranca()
 
     def _arranca(self):
         self.p = subprocess.Popen([PY_SISTEMA, str(AQUI / "overlay.py"), self.esquina],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        threading.Thread(target=self._lee, args=(self.p,), daemon=True).start()
+
+    def _lee(self, p):
+        for linea in p.stdout:
+            try:
+                m = json.loads(linea)
+            except ValueError:
+                continue
+            if "ok" in m:
+                self.visto.set()
+            elif "boton" in m and self.al_boton:
+                self.al_boton(m["boton"])
 
     def __call__(self, op, espera=False, **datos):
         with self.lock:
             for _ in range(2):
                 try:
+                    self.visto.clear()
                     self.p.stdin.write(json.dumps({"op": op, **datos}).encode() + b"\n")
                     self.p.stdin.flush()
-                    if espera and select.select([self.p.stdout], [], [], 2)[0]:
-                        self.p.stdout.readline()
+                    if espera:
+                        self.visto.wait(2)
                     return
                 except (BrokenPipeError, OSError):
                     self._arranca()
@@ -51,9 +65,22 @@ class Overlay:
 
 
 class Escritorio:
-    def __init__(self, cfg, overlay, cancel):
-        self.cfg, self.ov, self.cancel = cfg, overlay, cancel
-        self.d = display.Display()
+    abre_x = threading.Lock()
+
+    def __init__(self, cfg, overlay, cancel, env=None):
+        """env: variables de otra pantalla (la virtual); None = la del usuario."""
+        self.cfg, self.ov, self.cancel, self.env = cfg, overlay, cancel, env
+        with self.abre_x:               # Xlib busca la clave en el entorno del proceso
+            antes = os.environ.get("XAUTHORITY")
+            try:
+                if env:
+                    os.environ["XAUTHORITY"] = env["XAUTHORITY"]
+                self.d = display.Display(env and env["DISPLAY"])
+            finally:
+                if env:
+                    os.environ.pop("XAUTHORITY", None)
+                    if antes is not None:
+                        os.environ["XAUTHORITY"] = antes
         self.raiz = self.d.screen().root
         self.acc = None
 
@@ -99,13 +126,17 @@ class Escritorio:
         if w < 1 or h < 1:
             raise ValueError("zona fuera de la pantalla")
         self.ov("ocultar", espera=True)
-        time.sleep(0.12)            # deja que las ventanas de debajo se repinten
+        if not self.env:
+            time.sleep(0.12)        # deja que las ventanas de debajo se repinten
         try:
-            with mss.mss() as s:
-                t = s.grab({"left": x, "top": y, "width": w, "height": h})
-            return Image.frombytes("RGB", t.size, t.bgra, "raw", "BGRX"), (x, y)
+            return self._toma(x, y, w, h), (x, y)
         finally:
             self.ov("mostrar", espera=True)
+
+    def _toma(self, x, y, w, h):
+        with mss.mss() as s:
+            t = s.grab({"left": x, "top": y, "width": w, "height": h})
+        return Image.frombytes("RGB", t.size, t.bgra, "raw", "BGRX")
 
     def ocr(self, rect):
         img, (ox, oy) = self.captura(rect)
@@ -149,7 +180,7 @@ class Escritorio:
         for _ in range(2):
             try:
                 if not self.acc or self.acc.poll() is not None:
-                    self.acc = subprocess.Popen([PY_SISTEMA, str(AQUI / "accesible.py")],
+                    self.acc = subprocess.Popen([PY_SISTEMA, str(AQUI / "accesible.py")], env=self.env,
                                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 self.acc.stdin.write(json.dumps({"pid": v["pid"], "titulo": v["titulo"]}).encode() + b"\n")
                 self.acc.stdin.flush()
@@ -192,7 +223,7 @@ class Escritorio:
         dist = math.hypot(x - x0, y - y0)
         if dist < 2:
             return
-        dur = min(max(dist / self.cfg["velocidad"], 0.18), 1.2)
+        dur = min(max(dist / self.cfg["velocidad"], 0.12), 0.6)
         t0 = time.monotonic()
         previo = (x0, y0)
         while True:
@@ -211,8 +242,11 @@ class Escritorio:
                 return
             time.sleep(0.012)
 
+    t_clic = 0.0                    # último clic dado por Jarvis
+
     def _boton(self, n, veces=1):
         for _ in range(veces):
+            self.t_clic = time.time()
             xtest.fake_input(self.d, X.ButtonPress, n)
             self.d.sync()
             time.sleep(0.03)
@@ -222,7 +256,7 @@ class Escritorio:
 
     def clic(self, x, y, boton="izquierdo", doble=False):
         self.mover(x, y)
-        time.sleep(0.12)
+        time.sleep(0.05)
         self._sigue()
         self.ov("clic")
         self._boton({"izquierdo": 1, "medio": 2, "derecho": 3}[boton], 2 if doble else 1)
@@ -253,8 +287,7 @@ class Escritorio:
         self._sigue()
         self._xdotool("key", "--clearmodifiers", "--", *combo.split())
 
-    @staticmethod
-    def _xdotool(*a):
-        r = subprocess.run(["xdotool", *a], capture_output=True, text=True, timeout=30)
+    def _xdotool(self, *a):
+        r = subprocess.run(["xdotool", *a], env=self.env, capture_output=True, text=True, timeout=30)
         if r.returncode or "No such key" in r.stderr:
             raise ValueError(r.stderr.strip()[:200] or "xdotool ha fallado")

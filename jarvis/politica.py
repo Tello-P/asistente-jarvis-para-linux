@@ -14,7 +14,7 @@ def normaliza(s):
     return "".join(c for c in s if unicodedata.category(c) != "Mn")
 
 
-LECTURA = set("""ls cat head tail wc grep rg pwd whoami id date cal uptime uname free df du
+LECTURA = set("""cd ls cat head tail wc grep rg pwd whoami id date cal uptime uname free df du
 lsblk lscpu lsusb lspci sensors ps pgrep file stat which echo printf basename dirname realpath
 cut tr nproc acpi fastfetch neofetch pstree lsof ss find locate xrandr""".split())
 

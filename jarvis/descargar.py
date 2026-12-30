@@ -40,7 +40,15 @@ def main():
 
     intenta("palabra clave", wake)
     intenta("voz", piper)
-    intenta("reconocimiento de voz", whisper)
+    def parakeet():
+        import onnx_asr
+        onnx_asr.load_model(PARAKEET, str(DATOS / "parakeet"), quantization="int8")
+
+    from .voz import PARAKEET
+    if v["oido"] == "parakeet":
+        intenta("reconocimiento de voz (Parakeet, ~650 MB)", parakeet)
+    else:
+        intenta("reconocimiento de voz", whisper)
 
 
 if __name__ == "__main__":

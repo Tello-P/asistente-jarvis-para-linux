@@ -5,8 +5,9 @@
 # umbral = 0.35            # inglés: súbelo si se activa solo; bájalo si no te oye
 # umbral_es = 0.6          # acento español: igual (prueba con `jarvis micro`)
 # espanol = true
-# whisper = "small"        # "base" = más rápido, se equivoca más
-# silencio_s = 1.5         # pausa que puedes hacer sin que te corte (máximo 1.9)
+# oido = "parakeet"        # o "whisper" (más lento)
+# pausa_s = 0.6            # con esta pausa se pone en marcha
+# silencio_s = 1.5         # si sigues hablando antes de esto, junta las dos partes
 # medias_s = 5             # espera extra si dejas la frase a medias («…y que además»)
 # conversacion_s = 30      # segundos con el micro abierto tras responder
 # cancelar_eco = true      # false si notas problemas de sonido
@@ -31,10 +32,18 @@
 # mantener = "4h"          # tiempo que el modelo ocupa RAM tras usarlo
 
 [claude]
-# siempre = false          # true = Claude lo piensa todo; Gemini y el modelo local quedan de reserva
-# modelo = ""              # "" = el de tu cuenta; de menos a más gasto: "haiku", "sonnet", "opus"
-# esfuerzo = ""            # "low" = razona menos y gasta menos; "" = el normal
+# siempre = true           # Claude lo piensa todo; Gemini y el modelo local quedan de reserva
+# modelo = "sonnet"        # de menos a más gasto: "haiku", "sonnet", "opus"
+# esfuerzo = "medium"      # "low" = razona menos y gasta menos
+# modelo_dificil = "opus"  # a quién pasa lo difícil, o si dices «usa Opus»; "" = a nadie
+# esfuerzo_dificil = "medium"
+# turnos = 15              # órdenes por sesión antes de empezar otra limpia
 # max_minutos = 15
+
+[fondo]
+# a_la_vez = 3             # tareas en segundo plano simultáneas
+# donde = "virtual"        # "escritorio" = su navegador se ve en el escritorio 9
+# programa = ""            # "" = busca chromium, chrome, brave...
 
 [seguridad]
 # confirmar = "riesgo"     # "siempre" = pregunta antes de cada acción

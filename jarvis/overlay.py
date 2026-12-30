@@ -15,10 +15,10 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
-COLOR = {"escuchando": "#5ec8f2", "pensando": "#e0a84e", "actuando": "#7fc98f", "hablando": "#c79bf0",
-         "confirmar": "#f2705e", "claude": "#d97757", "listo": "#8a93a6"}
-ICONO = {"oye": "TÚ", "piensa": "PIENSA", "hace": "HACE", "dice": "DICE", "error": "ERROR", "claude": "CLAUDE"}
-ANCHO, ALTO = 460, 250
+COLOR = {"escuchando": "#6fb8e8", "pensando": "#d9b36c", "actuando": "#7fc98f", "hablando": "#7fc98f",
+         "confirmar": "#f0a35e", "claude": "#d9b36c", "listo": "#8b94a4", "error": "#f07a6a"}
+FONDO, BORDE, TEXTO, TENUE = "#12151b", "#262c38", "#e9ebef", "#8b94a4"
+ANCHO, MARGEN, RADIO = 380, 16, 14
 
 
 def rgb(h):
@@ -29,6 +29,8 @@ class Capa(Gtk.Window):
     """Ventana flotante, sin foco y transparente a los clics."""
     def __init__(self, w, h):
         super().__init__(type=Gtk.WindowType.POPUP)
+        if self.get_screen().is_composited() and self.get_screen().get_rgba_visual():
+            self.set_visual(self.get_screen().get_rgba_visual())
         self.set_accept_focus(False)
         self.set_app_paintable(True)
         self.set_default_size(w, h)
@@ -112,64 +114,162 @@ class Marca(Capa):
             PangoCairo.show_layout(cr, self.lay)
 
 
+def redondo(cr, x, y, w, h, r):
+    cr.new_sub_path()
+    for cx, cy, a in ((x + w - r, y + r, -90), (x + w - r, y + h - r, 0), (x + r, y + h - r, 90), (x + r, y + r, 180)):
+        cr.arc(cx, cy, r, math.radians(a), math.radians(a + 90))
+    cr.close_path()
+
+
 class Panel(Capa):
-    def __init__(self, esquina):
-        self.estado, self.titulo = "listo", "Listo"
-        self.lineas = deque(maxlen=12)
-        self.vivo = None
-        super().__init__(ANCHO, ALTO)
+    """Una línea en reposo; crece con lo que hace, las tareas de fondo y las preguntas."""
+    def __init__(self, esquina, al_pulsar):
+        self.estado, self.titulo = "listo", ""
+        self.dice = self.detalle = ""
+        self.tareas, self.pregunta, self.activo = [], None, False
+        self.botones, self.al_pulsar = [], al_pulsar
+        self.w, self.h = ANCHO, 44
+        super().__init__(ANCHO, 44)
+        self.suave = self.get_visual() == self.get_screen().get_rgba_visual() and self.get_screen().is_composited()
         self.esquina = esquina
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", self.pulsa)
 
-    def colocar(self):
-        d = Gdk.Display.get_default()
-        g = (d.get_primary_monitor() or d.get_monitor(0)).get_workarea()
-        x = g.x + (16 if "izquierda" in self.esquina else g.width - ANCHO - 16)
-        y = g.y + (16 if "arriba" in self.esquina else g.height - ALTO - 40)
-        self.move(x, y)
+    def pulsa(self, _, e):
+        for cual, x, y, w, h in self.botones:
+            if x <= e.x <= x + w and y <= e.y <= y + h:
+                self.al_pulsar(cual)
+        return True
 
-    def pintar(self, cr):
-        c = rgb(COLOR.get(self.estado, "#8a93a6"))
-        cr.set_source_rgb(0.075, 0.086, 0.11)
-        cr.paint()
-        cr.set_source_rgb(*c)
-        cr.rectangle(0, 0, ANCHO, 3)
-        cr.fill()
-        cr.arc(20, 23, 6, 0, 2 * math.pi)
-        cr.fill()
-        self.texto(cr, 36, 13, "Sans Bold 11", self.titulo, c, ANCHO - 50, 1)
-        y = ALTO - 10
-        lineas = list(self.lineas) + ([self.vivo] if self.vivo else [])
-        for n, (tipo, t) in enumerate(reversed(lineas)):
-            lay = self.disena("Sans 10", t, ANCHO - 90, 7 if n == 0 else 2)
-            h = lay.get_pixel_size()[1]
-            if y - h < 40:
-                break
-            y -= h
-            col = rgb("#f2705e") if tipo == "error" else (0.55, 0.59, 0.66)
-            self.texto(cr, 12, y + 2, "Sans Bold 7", ICONO.get(tipo, tipo.upper()), col, 62, 1)
-            cr.set_source_rgb(*((0.93, 0.94, 0.96) if n == 0 else (0.66, 0.69, 0.75)))
-            cr.move_to(74, y)
-            PangoCairo.show_layout(cr, lay)
-            y -= 6
-
-    def disena(self, fuente, t, ancho, lineas):
+    def disena(self, fuente, t, ancho, lineas=1):
         lay = self.create_pango_layout(t)
         lay.set_font_description(Pango.FontDescription(fuente))
-        lay.set_width(ancho * Pango.SCALE)
+        lay.set_width(int(ancho * Pango.SCALE))
         lay.set_wrap(Pango.WrapMode.WORD_CHAR)
         lay.set_height(-lineas)
         lay.set_ellipsize(Pango.EllipsizeMode.END)
         return lay
 
-    def texto(self, cr, x, y, fuente, t, color, ancho, lineas):
-        cr.set_source_rgb(*color)
-        cr.move_to(x, y)
-        PangoCairo.show_layout(cr, self.disena(fuente, t, ancho, lineas))
+    def piezas(self):
+        """[(x, y, layout, color)], barras, botones y tamaño, de arriba abajo."""
+        P, barras, bot = [], [], []
+        util, y = ANCHO - 2 * MARGEN, 13
+        lista = list(self.tareas)
+        if self.activo:
+            principal = self.pregunta["motivo"] if self.pregunta else self.dice if self.estado in ("hablando", "listo") and self.dice else self.titulo
+            lay = self.disena("Noto Sans 11", principal or " ", util - 20, 5)
+            tw, th = lay.get_pixel_size()
+            P.append((MARGEN + 20, y, lay, TEXTO))
+            self.punto = y + min(th, 22) / 2
+            y += th
+            extra = "" if self.pregunta or self.estado in ("hablando", "listo", "escuchando") else self.detalle
+            if extra:
+                lay = self.disena("Noto Sans 9", extra, util - 20, 2)
+                P.append((MARGEN + 20, y + 4, lay, TENUE))
+                y += 4 + lay.get_pixel_size()[1]
+            if self.pregunta:
+                lay = self.disena("Monospace 9", self.pregunta["detalle"], util - 22, 6)
+                h = lay.get_pixel_size()[1]
+                bot.append(("", MARGEN, y + 10, util, h + 16))
+                P.append((MARGEN + 11, y + 18, lay, "#cfd5df"))
+                y += 26 + h
+                mitad = (util - 8) / 2
+                for k, (cual, t) in enumerate((("si", "Sí, hazlo"), ("no", "No"))):
+                    x = MARGEN + k * (mitad + 8)
+                    bot.append((cual, x, y + 10, mitad, 34))
+                    lay = self.disena("Noto Sans 10", t, mitad)
+                    lw, lh = lay.get_pixel_size()
+                    P.append((x + (mitad - lw) / 2, y + 10 + (34 - lh) / 2, lay, FONDO if cual == "si" else TEXTO))
+                y += 44
+            ancho = ANCHO if lista or self.pregunta or extra or th > 26 else int(max(150, tw + 20 + 2 * MARGEN))
+        else:
+            ancho = ANCHO
+        if lista and self.activo:
+            barras.append(("linea", y + 12, 0))
+            y += 22
+        for t in lista[:4]:
+            der = f"{t['hecho']} de {t['total']}" if t["total"] else ""
+            lay = self.disena("Noto Sans 10", t["titulo"], util - 90)
+            P.append((MARGEN, y, lay, TEXTO))
+            if der:
+                l2 = self.disena("Noto Sans 9", der, 90)
+                P.append((ANCHO - MARGEN - l2.get_pixel_size()[0], y + 1, l2, TENUE))
+            y += lay.get_pixel_size()[1]
+            if t["total"]:
+                barras.append(("barra", y + 6, min(t["hecho"] / t["total"], 1)))
+                y += 11
+            elif t["texto"]:
+                lay = self.disena("Noto Sans 9", t["texto"], util)
+                P.append((MARGEN, y + 1, lay, TENUE))
+                y += 1 + lay.get_pixel_size()[1]
+            y += 9
+        if lista:
+            y -= 9
+        return P, barras, bot, ancho, int(y + 13)
+
+    def coloca(self):
+        P, barras, bot, w, h = self.dibujo = self.piezas()
+        self.w, self.h = w, h
+        self.botones = [b for b in bot if b[0]]
+        d = Gdk.Display.get_default()
+        g = (d.get_primary_monitor() or d.get_monitor(0)).get_workarea()
+        x = g.x + (16 if "izquierda" in self.esquina else g.width - w - 16)
+        y = g.y + (16 if "arriba" in self.esquina else g.height - h - 40)
+        self.resize(w, h)
+        self.move(x, y)
+        if not self.suave:
+            self.recorta(w, h, lambda cr: (redondo(cr, 0, 0, w, h, RADIO), cr.fill()))
+        # Solo los botones reciben clics; el resto se atraviesa.
+        reg = cairo.Region([cairo.RectangleInt(int(a), int(b), int(c), int(e)) for _, a, b, c, e in self.botones])
+        self.get_window().input_shape_combine_region(reg, 0, 0)
+        self.queue_draw()
+
+    def pintar(self, cr):
+        if not hasattr(self, "dibujo"):
+            return
+        P, barras, bot, w, h = self.dibujo
+        if self.suave:
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+        redondo(cr, 0.5, 0.5, w - 1, h - 1, RADIO)
+        cr.set_source_rgb(*rgb(FONDO))
+        cr.fill_preserve()
+        cr.set_line_width(1)
+        cr.set_source_rgb(*rgb(BORDE))
+        cr.stroke()
+        if self.activo:
+            cr.set_source_rgb(*rgb(COLOR.get(self.estado, TENUE)))
+            cr.arc(MARGEN + 5, self.punto, 4.5, 0, 2 * math.pi)
+            cr.fill()
+        for tipo, y, f in barras:
+            cr.set_source_rgb(*rgb(BORDE))
+            if tipo == "linea":
+                cr.rectangle(MARGEN, y, w - 2 * MARGEN, 1)
+                cr.fill()
+                continue
+            redondo(cr, MARGEN, y, w - 2 * MARGEN, 3, 1.5)
+            cr.fill()
+            if f:
+                cr.set_source_rgb(*rgb("#6fb8e8"))
+                redondo(cr, MARGEN, y, max(3, (w - 2 * MARGEN) * f), 3, 1.5)
+                cr.fill()
+        for cual, x, y, a, b in bot:
+            cr.set_source_rgb(*rgb({"si": TEXTO, "no": "#262c38"}.get(cual, "#1a1e26")))
+            redondo(cr, x, y, a, b, 8)
+            cr.fill()
+        for x, y, lay, color in P:
+            cr.set_source_rgb(*rgb(color))
+            cr.move_to(x, y)
+            PangoCairo.show_layout(cr, lay)
 
 
 class App:
     def __init__(self, esquina):
-        self.panel, self.halo, self.marca = Panel(esquina), Halo(), Marca()
+        self.panel = Panel(esquina, lambda cual: print(json.dumps({"boton": cual}), flush=True))
+        self.halo, self.marca = Halo(), Marca()
+        self.trabaja = False
         self.visible = False
         self.oculto = False
         self.t_marca = self.t_fin = 0
@@ -194,7 +294,7 @@ class App:
         return True
 
     def tic(self):
-        if self.visible and not self.oculto:
+        if self.visible and self.trabaja and not self.oculto:
             self.halo.seguir()
         return True
 
@@ -205,20 +305,27 @@ class App:
         return True
 
     def refresca(self):
-        if self.oculto or not self.visible:
-            for v in (self.panel, self.halo, self.marca):
-                v.hide()
+        p = self.panel
+        p.activo = self.visible
+        ver = (self.visible or p.tareas) and not self.oculto
+        if ver:
+            p.coloca()
+            p.show()
         else:
-            self.panel.colocar()
-            self.panel.show()
+            p.hide()
+        if self.visible and self.trabaja and not self.oculto:
             self.halo.seguir()
             self.halo.show()
-        self.panel.queue_draw()
-        self.halo.queue_draw()
+            self.halo.queue_draw()
+        else:
+            self.halo.hide()
+        if self.oculto:
+            self.marca.hide()
 
     def dormir(self):
         self.t_fin = 0
         self.visible = False
+        self.panel.dice = ""
         self.refresca()
         return False
 
@@ -229,23 +336,41 @@ class App:
 
     def orden(self, m):
         op = m["op"]
+        p = self.panel
         if op == "estado":
-            self.panel.estado, self.panel.titulo = m["estado"], m["texto"]
+            p.estado, p.titulo = m["estado"], m["texto"]
             self.halo.color = COLOR.get(m["estado"], COLOR["actuando"])
+            self.trabaja = m["estado"] in ("actuando", "claude", "pensando")
+            if m["estado"] in ("escuchando", "pensando", "claude"):
+                p.dice = ""
             if self.t_fin:
                 GLib.source_remove(self.t_fin)
                 self.t_fin = 0
             self.visible = True
             if m["estado"] == "listo":
-                self.t_fin = GLib.timeout_add(int(m.get("ms", 9000)), self.dormir)
+                p.detalle = ""
+                self.t_fin = GLib.timeout_add(int(m.get("ms", 7000)), self.dormir)
             self.refresca()
         elif op == "log":
-            self.panel.vivo = None
-            self.panel.lineas.append((m["tipo"], m["texto"][:1500]))
-            self.panel.queue_draw()
-        elif op == "vivo":          # texto que se está generando ahora mismo
-            self.panel.vivo = (m["tipo"], m["texto"][-600:])
-            self.panel.queue_draw()
+            if m["tipo"] == "dice":
+                p.dice = m["texto"][:600]
+            elif m["tipo"] == "error":
+                p.detalle = m["texto"][:160]
+            else:
+                p.detalle = (f"«{m['texto'][:160]}»" if m["tipo"] == "oye" else m["texto"][:160]).split("\n")[0]
+            self.refresca()
+        elif op == "vivo":              # texto que se está generando ahora mismo
+            if m["tipo"] == "dice":
+                p.dice = m["texto"][-600:]
+            else:
+                p.detalle = m["texto"][-160:].replace("\n", " ")
+            self.refresca()
+        elif op == "tareas":
+            p.tareas = m["lista"]
+            self.refresca()
+        elif op == "pregunta":
+            p.pregunta = {"motivo": m["motivo"][0].upper() + m["motivo"][1:], "detalle": m["detalle"][:900]} if m.get("detalle") else None
+            self.refresca()
         elif op == "marca":
             if self.t_marca:
                 GLib.source_remove(self.t_marca)
@@ -257,7 +382,7 @@ class App:
             self.oculto = op == "ocultar"
             self.refresca()
             Gdk.Display.get_default().sync()
-            print("ok", flush=True)
+            print(json.dumps({"ok": 1}), flush=True)
 
 
 if __name__ == "__main__":

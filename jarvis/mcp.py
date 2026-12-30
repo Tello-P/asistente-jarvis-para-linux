@@ -14,10 +14,10 @@ def atiende(m):
     if met == "ping":
         return {}
     if met == "tools/list":
-        return {"tools": pide({"op": "herramientas"})["herramientas"]}
+        return {"tools": pide({"op": "herramientas", "fondo": bool(os.environ.get("JARVIS_FONDO"))})["herramientas"]}
     if met == "tools/call":
         r = pide({"op": "usar", "token": os.environ.get("JARVIS_TOKEN"), "nombre": m["params"]["name"],
-                  "args": m["params"].get("arguments", {})}, espera=300)
+                  "args": m["params"].get("arguments", {})}, espera=3700)
         c = [{"type": "text", "text": r.get("texto") or r.get("error") or ""}]
         if r.get("imagen"):
             c.append({"type": "image", "data": r["imagen"], "mimeType": "image/jpeg"})

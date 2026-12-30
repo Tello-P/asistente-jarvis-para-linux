@@ -57,18 +57,35 @@ def _esquemas():
         "ventanas": ("Lista las ventanas abiertas y su escritorio.", m(), False),
         "i3": ("Orden de i3: 'workspace 2', '[class=\"firefox\"] focus', 'fullscreen toggle'.", m(orden=_s("orden")), False),
         "comando": ("Ejecuta un comando de bash y devuelve su salida. Lo mejor para archivos, sistema e información.", m(cmd=_s("comando")), False),
-        "recordar": ("Guarda un dato del usuario para siempre.", m(texto=_s("dato, como frase completa")), False),
+        "recordar": ("Guarda un dato del usuario para siempre. Nombra a quién, qué web o qué carpeta se refiere. Con sustituye, reemplaza un recuerdo que ya no es cierto.", m(texto=_s("dato, como frase completa"), sustituye=_n("número del recuerdo viejo, de buscar_memoria", opcional=True)), False),
         "olvidar": ("Borra un recuerdo guardado.", m(consulta=_s("sobre qué es el recuerdo")), False),
+        "web_abrir": ("Abre una página en el navegador propio de Jarvis, invisible para el usuario. Devuelve texto y elementos numerados.", m(url=_s("dirección http(s)")), False),
+        "web_leer": ("Vuelve a leer la página; con buscar, solo los elementos que lo contengan.", m(buscar=_s("filtro", opcional=True)), False),
+        "web_clic": ("Clic en un elemento de la página.", m(id=_n("número")), False),
+        "web_escribir": ("Escribe en un campo de la página, o elige en un desplegable.", m(id=_n("número"), texto=_s("texto"), intro={"type": "boolean", "description": "pulsar Intro después", "opcional": True}), False),
+        "web_descargar": ("Descarga archivos con la sesión de la página: una url, o todos los enlaces que contengan el filtro.", m(url=_s("dirección de un archivo", opcional=True), filtro=_s("p. ej. .pdf", opcional=True), carpeta=_s("subcarpeta dentro de Descargas", opcional=True)), False),
+        "musica": ("Música en YouTube Music, sin molestar.", m(accion=_s("qué hacer", enum=["pon", "pausa", "sigue", "siguiente", "anterior", "cierra"]), consulta=_s("canción, artista o lista; solo con pon", opcional=True)), False),
+        "segundo_plano": ("Encarga una tarea a otro Jarvis que trabaja sin molestar al usuario. No sabe nada de esta charla: dale todos los datos.", m(tarea=_s("encargo completo"), titulo=_s("3-5 palabras")), False),
+        "progreso": ("Informa de cómo va la tarea.", m(texto=_s("qué estás haciendo"), hecho=_n("cuántos llevas", opcional=True), total=_n("de cuántos", opcional=True)), False),
+        "pasar_a_opus": ("Pasa la tarea a un modelo más capaz. Solo si de verdad hace falta.", m(), False),
         "buscar_memoria": ("Busca en recuerdos y conversaciones pasadas.", m(consulta=_s("qué buscar")), False),
     }
 
 
 ESQUEMAS = _esquemas()
+SOLO_FRENTE, SOLO_FONDO, SOLO_CLAUDE = {"segundo_plano"}, {"progreso"}, {"pasar_a_opus"}
+SIN_EFECTO = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "web_leer", "progreso", "pasar_a_opus"}
+PANTALLA = {"ver_pantalla", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3"}
 VISUALES = {"clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "i3"}
 
 
 class Herramientas:
-    def __init__(self, cfg, esc, ov, mem, confirmar, cancel):
+    def __init__(self, cfg, esc, ov, mem, confirmar, cancel, nucleo=None, tarea=None):
+        """tarea: la que las usa en segundo plano; None = en primer plano, sobre la pantalla del usuario."""
+        self.n, self.tarea = nucleo, tarea
+        self.pag = None                 # pestaña del navegador de Jarvis
+        self.env = None                 # entorno de la pantalla virtual
+        self.actuado = False            # ¿ha hecho ya algo en esta orden?
         self.cfg, self.esc, self.ov, self.mem = cfg, esc, ov, mem
         self.confirmar, self.cancel = confirmar, cancel
         self.lock = threading.Lock()
@@ -77,11 +94,16 @@ class Herramientas:
         self.proc = None
 
     def lista(self, claude=False):
-        return {k: v for k, v in ESQUEMAS.items() if claude or not v[2]}
+        fuera = SOLO_FRENTE if self.tarea else SOLO_FONDO
+        if not self.n:
+            fuera = fuera | {k for k in ESQUEMAS if k.startswith("web_")} | {"musica", "segundo_plano"}
+        if claude != "claude":
+            fuera = fuera | SOLO_CLAUDE
+        return {k: v for k, v in ESQUEMAS.items() if (claude or not v[2]) and k not in fuera}
 
     def usar(self, nombre, args, claude=False, nube=False):
         """Ejecuta y devuelve (texto, imagen_base64 | None). Los fallos vuelven como texto."""
-        if nombre not in self.lista(claude or nube):
+        if nombre not in self.lista("claude" if claude else nube):
             return f"Error: no existe la herramienta {nombre}", None
         with self.lock:
             if self.cancel.is_set():
@@ -90,8 +112,12 @@ class Herramientas:
             motivo = str(args.pop("motivo", "") or "")
             if motivo:
                 self.ov.log("piensa", motivo)
-            self.ov.estado("claude" if claude else "actuando", ("Claude: " if claude else "") + nombre.replace("_", " "))
+            self.ov.estado("claude" if claude else "actuando", "Trabajando")
+            if nombre not in SIN_EFECTO:
+                self.actuado = True
             try:
+                if self.tarea and nombre in PANTALLA:
+                    self._usa_virtual()
                 r = getattr(self, "_" + nombre)(**args)
             except Cancelado:
                 raise
@@ -100,7 +126,7 @@ class Herramientas:
             except Exception as e:
                 r = f"Error: {e}"
             if nombre in VISUALES:
-                time.sleep(0.4)
+                time.sleep(0.12)
             if isinstance(r, str) and r.startswith("Error"):
                 self.ov.log("error", r[:200])
             return r if isinstance(r, tuple) else (r, None)
@@ -115,6 +141,38 @@ class Herramientas:
         if not motivo and self.cfg["seguridad"]["confirmar"] == "siempre":
             motivo = "modo confirmar siempre"
         return not motivo or self.confirmar(motivo, detalle)
+
+    # ---- pantalla virtual ----
+    def _usa_virtual(self):
+        """La primera vez que una tarea toca la pantalla, se queda con la virtual hasta acabar."""
+        if self.env:
+            return
+        from .virtual import EscritorioVirtual
+        v = self.n.virtual
+        while not v.duenyo.acquire(timeout=0.2):
+            if self.cancel.is_set():
+                raise Cancelado()
+        try:
+            self.env = v.entorno()
+            self.esc = EscritorioVirtual(self.cfg["pantalla"], self.cancel, self.env)
+        except Exception:
+            self.env = None
+            v.duenyo.release()
+            raise
+
+    def suelta(self):
+        """Fin de la tarea: cierra su pestaña y deja libre la pantalla virtual."""
+        if self.pag:
+            try:
+                self.n.nav.corre(self.pag.close(), limite=5)
+            except Exception:
+                pass
+            self.pag = None
+        if self.env:
+            self.env = None
+            if self.esc.acc:
+                self.esc.acc.kill()
+            self.n.virtual.duenyo.release()
 
     NO = "El usuario NO lo ha autorizado. No lo intentes de otra forma; pregúntale."
 
@@ -259,7 +317,7 @@ class Herramientas:
         return mejor
 
     def _lanza(self, args):
-        subprocess.Popen(args, env={**os.environ, **ENV_APPS}, start_new_session=True,
+        subprocess.Popen(args, env={**(self.env or os.environ), **ENV_APPS}, start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     @staticmethod
@@ -298,7 +356,7 @@ class Herramientas:
         return f"Lanzado {que}; aún no veo su ventana"
 
     def _i3msg(self, *a):
-        r = subprocess.run(["i3-msg", *a], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["i3-msg", *a], env=self.env, capture_output=True, text=True, timeout=5)
         return (r.stdout + r.stderr).strip()
 
     def _ventanas(self):
@@ -327,7 +385,7 @@ class Herramientas:
         if not self._permiso(self._riesgo("comando", cmd), cmd):
             return self.NO
         self.ov.log("hace", f"$ {cmd[:300]}")
-        env = {**os.environ, "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat"}
+        env = {**(self.env or os.environ), "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat"}
         self.proc = p = subprocess.Popen(["bash", "-c", cmd], cwd=Path.home(), env=env, start_new_session=True,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
@@ -358,8 +416,11 @@ class Herramientas:
                 pass
 
     # ---- memoria ----
-    def _recordar(self, texto):
-        self.mem.guardar(texto)
+    def _recordar(self, texto, sustituye=None):
+        if sustituye is not None:
+            self.mem.sustituye(int(sustituye), texto)
+        else:
+            self.mem.guardar(texto)
         self.ov.log("hace", f"Recuerdo: {texto[:200]}")
         return "Guardado"
 
@@ -376,4 +437,93 @@ class Herramientas:
     def _buscar_memoria(self, consulta):
         self.ov.log("hace", f"Busco en mi memoria: {consulta[:100]}")
         r = self.mem.buscar(consulta, 8)
-        return "\n".join(f"- [{time.strftime('%d/%m/%Y', time.localtime(f[4]))}, {f[2] or 'recuerdo'}] {f[3][:300]}" for f in r) or "Nada"
+        return "\n".join(f"- {f[0]} [{time.strftime('%d/%m/%Y', time.localtime(f[4]))}, {f[2] or 'recuerdo'}] {f[3][:300]}" for f in r) or "Nada"
+
+    # ---- web ----
+    def _web(self, coro, limite=180):
+        return self.n.nav.corre(coro, self.cancel, limite)
+
+    def _pestana(self):
+        if not self.pag or self.pag.is_closed():
+            self.pag = self._web(self.n.nav.nueva())
+        return self.pag
+
+    def _web_abrir(self, url):
+        if "://" not in url:
+            url = "https://" + url
+        self.ov.log("hace", f"Abro {url[:120]}")
+        return self._web(self.n.nav.ir(self._pestana(), url))
+
+    def _web_leer(self, buscar=""):
+        return self._web(self.n.nav.leer(self._pestana(), buscar))
+
+    def _web_clic(self, id):
+        p = self._pestana()
+        nombre = self.n.nav.elemento(p, id)[1]["nombre"]
+        if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}» en {p.url[:80]}"):
+            return self.NO
+        self.ov.log("hace", f"Clic en «{nombre}»")
+        return self._web(self.n.nav.clic(p, id))
+
+    def _web_escribir(self, id, texto, intro=False):
+        p = self._pestana()
+        e = self.n.nav.elemento(p, id)[1]
+        if e["tipo"] == "contraseña":
+            return "Error: no escribo contraseñas; que el usuario entre con «jarvis navegador»"
+        if intro and not self._permiso(self._riesgo("teclado", "", f"{p.url} {e['nombre']}", tecla="Return"), f"Enviar «{texto[:200]}» en {p.url[:80]}"):
+            return self.NO
+        self.ov.log("hace", f"Escribo «{texto[:120]}»")
+        return self._web(self.n.nav.escribir(p, id, texto, intro))
+
+    def _web_descargar(self, url="", filtro="", carpeta=""):
+        from .navegador import carpeta_descargas, nombre_limpio
+        p = self._pestana()
+        if url:
+            if not re.match(r"https?://", url):
+                return "Error: solo direcciones http o https"
+            enlaces = [(url, "")]
+        elif filtro:
+            self._web(self.n.nav.leer(p))
+            f = filtro.lower()
+            enlaces = list({e["href"]: e["nombre"] for _, e in p.els.values()
+                            if e["href"].startswith("http") and (f in e["href"].lower() or f in e["nombre"].lower())}.items())
+        else:
+            return "Error: hace falta url o filtro"
+        if not enlaces:
+            return "Error: no hay enlaces que contengan eso"
+        if len(enlaces) > 300 and not self.confirmar("descarga muchos archivos", f"{len(enlaces)} archivos de {p.url[:80]}"):
+            return self.NO
+        destino = carpeta_descargas()
+        for parte in carpeta.replace("\\", "/").split("/"):
+            if parte.strip(" ."):
+                destino /= nombre_limpio(parte)
+        self.ov.log("hace", f"Descargo {len(enlaces)} archivo{'s' * (len(enlaces) > 1)} en {destino}")
+
+        def avance(a, b):
+            if self.tarea:
+                self.tarea.hecho, self.tarea.total = a, b
+                self.n.tareas.cambia()
+        bien, mal = self._web(self.n.nav.descargar(p, enlaces, destino, avance), limite=3600)
+        r = f"{len(bien)} de {len(enlaces)} guardados y comprobados en {destino}: " + ", ".join(x.name for x in bien[:40])
+        return r + ("\nFallos:\n" + "\n".join(mal[:15]) if mal else "") if bien else "Error: " + "; ".join(mal[:5])
+
+    def _musica(self, accion, consulta=""):
+        if accion == "pon":
+            if not consulta.strip():
+                return "Error: di qué pongo"
+            self.ov.log("hace", f"Busco «{consulta[:80]}» en YouTube Music")
+            return "Suena: " + self._web(self.n.nav.musica(consulta), limite=90)
+        return self._web(self.n.nav.mando(accion), limite=20) or "Error: no hay música puesta"
+
+    # ---- tareas ----
+    def _segundo_plano(self, tarea, titulo):
+        self.n.tareas.lanza(tarea, titulo)
+        return "Encargado. Díselo al usuario en una frase corta; él recibirá un aviso al terminar."
+
+    def _progreso(self, texto, hecho=0, total=0):
+        self.tarea.texto, self.tarea.hecho, self.tarea.total = texto[:80], int(hecho), int(total)
+        self.n.tareas.cambia()
+        return "Anotado"
+
+    def _pasar_a_opus(self):
+        return "De acuerdo"

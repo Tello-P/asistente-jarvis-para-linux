@@ -9,7 +9,7 @@ from jarvis.nucleo import es_si
 
 
 @pytest.mark.parametrize("c", ["ls -la ~/Descargas", "df -h", "ps aux | grep firefox | head -5", "git status",
-                               "cat notas.txt && free -h", "systemctl status ollama", "pacman -Q", "find . -name '*.pdf'", "du -sh /home 2>/dev/null"])
+                               "cat notas.txt && free -h", "cd ~/Descargas && ls -l && file a.pdf", "systemctl status ollama", "pacman -Q", "find . -name '*.pdf'", "du -sh /home 2>/dev/null"])
 def test_comandos_libres(c):
     assert P.riesgo_comando(c) is None
 
@@ -19,7 +19,7 @@ def test_comandos_libres(c):
                                "pacman -Syu", "systemctl stop x", "python -c 1", "date -s 10:00", "ls | xargs rm", "env rm x",
                                "git diff --output=x", "git log --ext-diff", "rg --pre=sh x", "ss -K", "ip addr add x", "ip a flush dev x",
                                "nmcli device disconnect wlan0", "xrandr --off", "ls || rm x", "", "lsof '", "cat /proc/1/environ",
-                               "nmcli general hostname x", "cat ~/.config/jarvis/clave-nube", "grep -r . /home/x", "rg x", "cat ~/.con*/j*/*", "grep -Rn x", "ip route del default", "date 01010101", "rg --pre sh x", "find . -ex''ec rm x"])
+                               "nmcli general hostname x", "cat ~/.config/jarvis/clave-nube", "grep -r . /home/x", "rg x", "cd ~/.ssh && ls", "cd x && rm y", "cat ~/.con*/j*/*", "grep -Rn x", "ip route del default", "date 01010101", "rg --pre sh x", "find . -ex''ec rm x"])
 def test_comandos_con_permiso(c):
     assert P.riesgo_comando(c)
 

@@ -1,5 +1,8 @@
-"""Memoria permanente en SQLite: recuerdos + toda la conversación, con búsqueda
-semántica (embeddings) y por palabras (FTS5)."""
+"""Memoria permanente en SQLite: recuerdos + toda la conversación.
+
+Para encontrar lo que hace falta combina tres señales: el significado (embeddings, con el
+índice en RAM), las palabras (FTS5) y una red de enlaces entre recuerdos y las cosas que
+nombran (personas, webs, carpetas...): lo nombrado activa lo que está conectado."""
 import json
 import queue
 import re
@@ -7,8 +10,11 @@ import sqlite3
 import threading
 import time
 import urllib.request
+from collections import OrderedDict, defaultdict
 
 import numpy as np
+
+from .politica import normaliza
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS memoria(
@@ -19,8 +25,81 @@ CREATE TRIGGER IF NOT EXISTS m_ai AFTER INSERT ON memoria BEGIN
   INSERT INTO memoria_fts(rowid,texto) VALUES(new.id,new.texto); END;
 CREATE TRIGGER IF NOT EXISTS m_ad AFTER DELETE ON memoria BEGIN
   INSERT INTO memoria_fts(memoria_fts,rowid,texto) VALUES('delete',old.id,old.texto); END;
+CREATE TABLE IF NOT EXISTS nodos(id INTEGER PRIMARY KEY, clave TEXT UNIQUE NOT NULL, nombre TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS enlaces(memoria INTEGER, nodo INTEGER, PRIMARY KEY(memoria, nodo));
 """
 VACIAS = set("el la los las un una de del que y a en es mi me tu te se lo al con por para cual como cuando donde qué".split())
+
+
+
+WEB = re.compile(r"(?:https?://)?((?:[\w-]+\.)+[a-z]{2,})(?:/\S*)?", re.I)
+RUTA = re.compile(r"(?<!\w)(?:~|/home/\w+)/[\w./áéíóúñ-]+", re.I)
+NOMBRE = re.compile(r"\b[A-ZÁÉÍÓÚÑ][\wáéíóúüñ]+(?:\s+(?:de\s+(?:la\s+)?)?[A-ZÁÉÍÓÚÑ][\wáéíóúüñ]+)*")
+MIO = re.compile(r"\bmi(?:s)?\s+([a-záéíóúñ]{3,})", re.I)
+CORRIENTE = set("abre cierra pon busca dime cuando donde como que quien cual por para jarvis si no hola gracias hecho listo son esta este"
+                " esto hoy ayer lunes martes miercoles jueves viernes sabado domingo el la los las un una en tu mi su he ha hay"
+                " claro vale bien descarga escribe pregunta usa abro volumen escritorio he".split())
+# Datos de los que solo hay uno: el nuevo sustituye al viejo.
+UNICO = re.compile(r"^((?:mi|mis|el|la|los|las)\s+.+?\s+(?:se llaman?|viven?|estan?|cumplen?))\b"
+                   r"|^(vivo en|trabajo en|estudio en|estudio|me llamo|cumplo|prefiero que)\b"
+                   r"|^((?:mi|la|el)\s+(?:\w+\s+){0,4}?(?:cumpleanos|correo|email|telefono|movil|direccion|edad|talla|matricula|\w+\s+favorit[oa])(?:\s+de\s+\w+)*\s+es)\b")
+
+
+def clave_unica(texto):
+    m = UNICO.match(normaliza(texto).strip())
+    return next(filter(None, m.groups())) if m else None
+
+
+def cosas(texto):
+    """Lo que nombra un texto: {clave: nombre}. Sin modelo: nombres propios, webs, carpetas y «mi X»."""
+    res = {}
+    for m in WEB.finditer(texto):
+        res[m[1].lower().removeprefix("www.")] = m[1].lower().removeprefix("www.")
+    for m in RUTA.finditer(texto):
+        res[m[0].rstrip("./")] = m[0].rstrip("./")
+    limpio = RUTA.sub(" ", WEB.sub(" ", texto))
+    for m in NOMBRE.finditer(limpio):
+        n = m[0]
+        while n and normaliza(n.split()[0]) in CORRIENTE:       # mayúscula de principio de frase
+            n = " ".join(n.split()[1:])
+        if len(n) > 2:
+            res[normaliza(n)] = n
+    for m in MIO.finditer(limpio):
+        res[normaliza(m[1])] = m[1]
+    return res
+
+
+class Indice:
+    """Vectores en RAM: buscar es una sola multiplicación."""
+    def __init__(self):
+        self.ids, self.pos, self.m, self.n = [], {}, None, 0
+
+    def pon(self, i, v):
+        if self.m is None:
+            self.m = np.zeros((256, len(v)), np.float32)
+        if len(v) != self.m.shape[1]:
+            return
+        if i in self.pos:
+            self.m[self.pos[i]] = v
+            return
+        if self.n == len(self.m):
+            self.m = np.concatenate([self.m, np.zeros_like(self.m)])
+        self.m[self.n] = v
+        self.pos[i] = self.n
+        self.ids.append(i)
+        self.n += 1
+
+    def quita(self, i):
+        k = self.pos.pop(i, None)
+        if k is not None:
+            self.m[k] = 0
+
+    def cerca(self, v, n):
+        if not self.n or len(v) != self.m.shape[1]:
+            return []
+        s = self.m[:self.n] @ v
+        k = np.argpartition(-s, min(n, self.n - 1))[:n]
+        return [(self.ids[j], float(s[j])) for j in k]
 
 
 class Memoria:
@@ -29,19 +108,69 @@ class Memoria:
         self.db = sqlite3.connect(ruta, check_same_thread=False)
         self.lock = threading.RLock()
         self.db.executescript(ESQUEMA)
+        if "vigente" not in [f[1] for f in self.db.execute("PRAGMA table_info(memoria)")]:
+            self.db.execute("ALTER TABLE memoria ADD COLUMN vigente INTEGER NOT NULL DEFAULT 1")
         self.db.commit()
         self._embed_fn = embed or self._ollama
+        self.sin_embed = 0.0            # hasta cuándo no se intenta (Ollama caído)
+        self.recientes = OrderedDict()  # vectores de las últimas consultas
+        self.indice = Indice()
+        for i, v in self.db.execute("SELECT id,vec FROM memoria WHERE vec IS NOT NULL AND vigente=1"):
+            self.indice.pon(i, np.frombuffer(v, np.float32))
+        self.nodos = {k: (i, n) for i, k, n in self.db.execute("SELECT id,clave,nombre FROM nodos")}
+        self.de_nodo, self.de_mem = defaultdict(set), defaultdict(set)
+        for m, n in self.db.execute("SELECT memoria,nodo FROM enlaces"):
+            self._une(m, n)
+        for i, t in self.db.execute("SELECT id,texto FROM memoria WHERE id NOT IN (SELECT memoria FROM enlaces) ORDER BY id DESC LIMIT 5000").fetchall():
+            self._enlaza(i, t)          # recuerdos de versiones anteriores
+        self.db.commit()
         self.cola = queue.Queue()
         for (i,) in self.db.execute("SELECT id FROM memoria WHERE vec IS NULL").fetchall():
             self.cola.put(i)
         threading.Thread(target=self._indexar, daemon=True).start()
+
+    def _une(self, mem, nodo):
+        self.de_nodo[nodo].add(mem)
+        self.de_mem[mem].add(nodo)
+
+    def _enlaza(self, mem, texto):
+        for clave, nombre in cosas(texto).items():
+            if clave not in self.nodos:
+                self.nodos[clave] = (self.db.execute("INSERT INTO nodos(clave,nombre) VALUES(?,?)", (clave, nombre)).lastrowid, nombre)
+            nodo = self.nodos[clave][0]
+            self.db.execute("INSERT OR IGNORE INTO enlaces VALUES(?,?)", (mem, nodo))
+            self._une(mem, nodo)
+
+    def _activa(self, consulta, puntos):
+        """Reparte activación por la red: de lo nombrado, y de lo ya encontrado, a lo conectado."""
+        t = f" {re.sub(r'[^\w./~-]+', ' ', normaliza(consulta))} "
+        calor = defaultdict(float)
+        for clave, (nodo, _) in self.nodos.items():
+            if f" {clave} " in t:
+                calor[nodo] += 1.0
+        for i, p in sorted(puntos.items(), key=lambda x: -x[1])[:5]:
+            for nodo in self.de_mem.get(i, ()):
+                calor[nodo] += 0.35 * min(p, 1)
+        res = defaultdict(float)
+        for _ in range(2):
+            sig = defaultdict(float)
+            for nodo, c in calor.items():
+                mems = self.de_nodo[nodo]
+                parte = c / (1 + len(mems)) ** 0.5      # lo que sale en todas partes dice poco
+                for m in sorted(mems)[-60:]:
+                    res[m] += parte
+                    for otro in self.de_mem[m]:
+                        if otro != nodo:
+                            sig[otro] += 0.3 * parte / len(self.de_mem[m])
+            calor = sig
+        return res
 
     def _ollama(self, texto):
         req = urllib.request.Request(
             self.cfg["url"] + "/api/embed",
             json.dumps({"model": self.cfg["embeddings"], "input": texto, "keep_alive": self.cfg["mantener"]}).encode(),
             {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=4 if "query:" in texto[:40] else 30) as r:
             return json.load(r)["embeddings"][0]
 
     def _vector(self, texto, consulta=False):
@@ -59,6 +188,7 @@ class Memoria:
                     v = self._vector(fila[0])
                     with self.lock, self.db:
                         self.db.execute("UPDATE memoria SET vec=? WHERE id=?", (v.tobytes(), i))
+                        self.indice.pon(i, v)
             except Exception:
                 time.sleep(5)       # Ollama caído: queda para el próximo arranque
             finally:
@@ -72,9 +202,16 @@ class Memoria:
             if tipo == "recuerdo":
                 f = self.db.execute("SELECT id FROM memoria WHERE tipo='recuerdo' AND texto=?", (texto,)).fetchone()
                 if f:
+                    self.db.execute("UPDATE memoria SET vigente=1, ts=? WHERE id=?", (time.time(), f[0]))
                     return f[0]
+                clave = clave_unica(texto)
+                if clave:
+                    for v, t in self.db.execute("SELECT id,texto FROM memoria WHERE tipo='recuerdo' AND vigente=1").fetchall():
+                        if clave_unica(t) == clave:
+                            self._jubila(v)
             i = self.db.execute("INSERT INTO memoria(tipo,rol,texto,ts) VALUES(?,?,?,?)",
                                 (tipo, rol, texto, time.time())).lastrowid
+            self._enlaza(i, texto)
         self.cola.put(i)
         return i
 
@@ -82,37 +219,74 @@ class Memoria:
         self.guardar(usuario, "turno", "usuario")
         self.guardar(respuesta, "turno", "jarvis")
 
+    def _jubila(self, i):
+        """Un dato que ya no es cierto: se conserva, pero no se usa."""
+        self.db.execute("UPDATE memoria SET vigente=0 WHERE id=?", (i,))
+        self.indice.quita(i)
+
+    def sustituye(self, viejo, texto):
+        with self.lock, self.db:
+            self._jubila(viejo)
+        return self.guardar(texto)
+
+    def _consulta(self, texto):
+        """Vector de la consulta, o None si no se puede calcular."""
+        if texto in self.recientes:
+            self.recientes.move_to_end(texto)
+            return self.recientes[texto]
+        if not self.indice.n or time.time() < self.sin_embed:
+            return None
+        try:
+            v = self._vector(texto, True)
+        except Exception:               # sin embeddings quedan las palabras y los enlaces
+            self.sin_embed = time.time() + 30
+            return None
+        self.recientes[texto] = v
+        if len(self.recientes) > 50:
+            self.recientes.popitem(last=False)
+        return v
+
     def buscar(self, consulta, n=6, tipo=None, excluir=()):
         """Devuelve [(id, tipo, rol, texto, ts, puntos)] por relevancia."""
-        puntos = {}
-        filtro, par = (" AND m.tipo=?", [tipo]) if tipo else ("", [])
+        puntos = defaultdict(float)
         palabras = [p for p in re.findall(r"\w+", consulta.lower()) if p not in VACIAS and len(p) > 2]
+        v = self._consulta(consulta)
         with self.lock:
             if palabras:
                 q = " OR ".join(f'"{p}"' for p in palabras)
                 for pos, (i,) in enumerate(self.db.execute(
-                        "SELECT m.id FROM memoria_fts f JOIN memoria m ON m.id=f.rowid "
-                        f"WHERE memoria_fts MATCH ?{filtro} ORDER BY bm25(memoria_fts) LIMIT 20", [q] + par)):
-                    puntos[i] = 0.25 / (1 + pos * 0.3)
-            filas = self.db.execute(f"SELECT m.id, m.vec FROM memoria m WHERE m.vec IS NOT NULL{filtro}", par).fetchall()
-        if filas:
-            try:
-                v = self._vector(consulta, True)
-                mat = np.frombuffer(b"".join(f[1] for f in filas), dtype=np.float32).reshape(len(filas), -1)
-                for (i, _), s in zip(filas, mat @ v):
+                        "SELECT rowid FROM memoria_fts WHERE memoria_fts MATCH ? ORDER BY bm25(memoria_fts) LIMIT 30", (q,))):
+                    puntos[i] += 0.25 / (1 + pos * 0.3)
+            if v is not None:
+                for i, s in self.indice.cerca(v, 40):
                     if s > 0.35:
-                        puntos[i] = puntos.get(i, 0) + float(s)
-            except Exception:
-                pass                # sin embeddings queda la búsqueda por palabras
-        res = []
-        with self.lock:
-            for i, p in puntos.items():
-                if i in excluir:
-                    continue
-                f = self.db.execute("SELECT id,tipo,rol,texto,ts FROM memoria WHERE id=?", (i,)).fetchone()
-                if f:
+                        puntos[i] += s
+            for i, a in self._activa(consulta, puntos).items():
+                puntos[i] += min(0.6 * a, 0.5)
+            res = []
+            for i, p in sorted(puntos.items(), key=lambda x: -x[1])[:200]:
+                f = self.db.execute("SELECT id,tipo,rol,texto,ts FROM memoria WHERE id=? AND vigente=1", (i,)).fetchone()
+                if f and i not in excluir and (not tipo or f[1] == tipo):
                     res.append((*f, p + (0.1 if f[1] == "recuerdo" else 0)))
         return sorted(res, key=lambda r: -r[5])[:n]
+
+    def ficha(self, limite=700):
+        """Lo que conviene saber siempre del usuario: sus recuerdos más nuevos. [(id, texto)]"""
+        res = []
+        for i, t, _ in reversed(self.recuerdos()):
+            limite -= len(t)
+            if limite < 0:
+                break
+            res.append((i, t))
+        return res[::-1]
+
+    def desde(self, i):
+        with self.lock:
+            return self.db.execute("SELECT id,rol,texto FROM memoria WHERE tipo='turno' AND id>? ORDER BY id", (i,)).fetchall()
+
+    def ultimo(self):
+        with self.lock:
+            return self.db.execute("SELECT COALESCE(MAX(id),0) FROM memoria").fetchone()[0]
 
     def ultimos(self, n=6):
         with self.lock:
@@ -121,8 +295,12 @@ class Memoria:
 
     def recuerdos(self):
         with self.lock:
-            return self.db.execute("SELECT id,texto,ts FROM memoria WHERE tipo='recuerdo' ORDER BY id").fetchall()
+            return self.db.execute("SELECT id,texto,ts FROM memoria WHERE tipo='recuerdo' AND vigente=1 ORDER BY id").fetchall()
 
     def olvidar(self, i):
         with self.lock, self.db:
+            self.indice.quita(i)
+            for nodo in self.de_mem.pop(i, ()):
+                self.de_nodo[nodo].discard(i)
+            self.db.execute("DELETE FROM enlaces WHERE memoria=?", (i,))
             return self.db.execute("DELETE FROM memoria WHERE id=?", (i,)).rowcount > 0

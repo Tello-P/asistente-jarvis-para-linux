@@ -1,6 +1,6 @@
 # Jarvis
 
-Asistente de voz para EndeavourOS/Arch con i3 (X11). Voz y memoria en local. Piensa con Gemini Flash (nivel gratuito) y, si no hay clave, cuota o internet, con un modelo local.
+Asistente de voz para EndeavourOS/Arch con i3 (X11). Voz y memoria en local. Piensa con Claude (Sonnet, y Opus para lo difícil); si no puede, con Gemini Flash y, por último, con un modelo local.
 
 ## Instalar
 
@@ -35,10 +35,13 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 | hablarle encima mientras responde | se calla y te atiende |
 | «para», «espera», «no, en el otro campo» mientras trabaja | se detiene y hace la corrección |
 | «gracias», «eso es todo» | cierra el micro; vuelve a esperar «hey Jarvis» |
-| cualquier otra cosa | Gemini; de reserva, el modelo local (o Claude primero, con `siempre = true` en `[claude]`) |
+| cualquier otra cosa | Claude; de reserva, Gemini y el modelo local |
+| «usa Opus…», «piénsalo bien» | lo resuelve Opus; Sonnet también se lo pasa si se le resiste |
+| «… en segundo plano», «… mientras sigo con esto» | trabaja en su propia pantalla y navegador, sin tocar tu ratón ni tu foco, y avisa al acabar |
+| «pon la canción…», «pausa la música», «siguiente canción» | YouTube Music de fondo |
+| «¿cómo va?», «para la descarga», «enséñame qué haces» | control de las tareas de fondo |
 | «en local, …» | esa orden no va a la nube ni queda en el historial |
-| «pregunta a Claude…», «usa Claude para…» | lo resuelve Claude con tu cuenta |
-| «sigue con Claude…» | continúa la última conversación con Claude |
+| «pregunta a Claude…» | va a Claude aunque `siempre = false` |
 
 | Atajo | |
 |---|---|
@@ -48,7 +51,20 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 
 `jarvis` sin argumentos lista las órdenes de terminal. Si algo falla: `jarvis doctor`, `jarvis micro` y `journalctl --user -u jarvis -f`.
 
+## Segundo plano
+
+Jarvis tiene una pantalla virtual (no se ve) y un Chromium propio. Para que entre en webs con cuenta, inicia sesión tú una vez:
+
+```bash
+jarvis navegador https://music.youtube.com
+```
+
+Cierra esa ventana al acabar. No puede usar en segundo plano tu Firefox ya abierto. `jarvis mira` enseña lo que tiene delante.
+
 ## Seguridad
+
+- El navegador de Jarvis guarda las sesiones que inicies en él (`~/.local/share/jarvis/navegador`): entra solo donde quieras que actúe.
+- El cerebro recibe el título de la ventana que tienes delante. Para evitarlo: `contexto_ventana = false` en `[pantalla]`.
 
 - Actúa con tu usuario. Pide confirmación para comandos que no sean de simple lectura, cerrar ventanas, escribir en terminales,
   Intro en mensajería y botones tipo Eliminar/Pagar/Enviar. Sin respuesta en 30 s = no.

@@ -91,19 +91,32 @@ class Local:
             raise Cancelado()
         return texto.strip(), pensado.strip(), llamadas
 
-    def contexto(self, texto):
-        """Historial reciente + recuerdos relevantes. Lo variable va al final para
-        que Ollama reutilice la caché del prompt."""
-        ult = self.mem.ultimos(4)
+    def contexto(self, texto, charla=True):
+        """Ficha del usuario + historial reciente + recuerdos relevantes. Lo variable va al
+        final para que Ollama reutilice la caché del prompt."""
+        ult = self.mem.ultimos(4) if charla else []
         msgs = [{"role": "system", "content": SISTEMA}]
         msgs += [{"role": "user" if r == "usuario" else "assistant", "content": t[:300 if n < len(ult) - 2 else 1200]}
                  for n, (_, r, t) in enumerate(ult)]
-        rec = [f"- {f[3][:250]}" for f in self.mem.buscar(texto, 6, excluir={u[0] for u in ult}) if f[2] != "jarvis"]
+        ficha = self.mem.ficha()
+        ya = {u[0] for u in ult} | {i for i, _ in ficha}
+        rec = [f"- {f[3][:250]}" for f in self.mem.buscar(texto, 6, excluir=ya) if f[2] != "jarvis"]
         extra = f"[Ahora: {time.strftime('%d/%m/%Y %H:%M')}]"
+        if ventana := self.ventana():
+            extra += f"\n[El usuario tiene delante: «{ventana}»]"
+        if ficha:
+            extra += "\n[Lo que sabes del usuario:\n" + "\n".join(f"- {t[:250]}" for _, t in ficha) + "]"
         if rec:
             extra += "\n[Tu memoria, por si es útil:\n" + "\n".join(rec) + "]"
         msgs.append({"role": "user", "content": f"{extra}\n\n{texto}"})
         return msgs
+
+    def ventana(self):
+        e = getattr(self.h, "esc", None)
+        if not e or getattr(self.h, "tarea", None) or not self.h.cfg["pantalla"]["contexto_ventana"]:
+            return ""
+        v = e.activa()
+        return v["titulo"][:100] if v else ""
 
     @staticmethod
     def _recorta(msgs):
@@ -112,8 +125,8 @@ class Local:
         for m in vistas[:-1]:
             m["content"] = m["content"][:200] + "\n[recortado]"
 
-    def responder(self, texto, nota=""):
-        msgs = self.contexto(texto)
+    def responder(self, texto, nota="", charla=True):
+        msgs = self.contexto(texto, charla)
         msgs[-1]["content"] += nota
         previas = []
         for _ in range(self.cfg["max_pasos"]):

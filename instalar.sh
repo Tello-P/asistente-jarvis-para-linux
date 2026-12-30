@@ -9,6 +9,7 @@ paso() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 paso "Paquetes del sistema"
 sudo pacman -S --needed ollama uv xdotool tesseract tesseract-data-spa tesseract-data-eng \
   python-gobject python-cairo gtk3 at-spi2-core libpulse zenity xdg-utils \
+  xorg-server-xvfb xorg-xauth dbus chromium \
   || { echo "Si pacman dice que falta un archivo, actualiza antes: sudo pacman -Syu"; exit 1; }
 
 paso "Programa"
@@ -27,7 +28,7 @@ exec "$DATOS/venv/bin/python" -m jarvis "\$@"
 EOF
 chmod +x "$HOME/.local/bin/jarvis"
 
-paso "Modelos de voz (~600 MB)"
+paso "Modelos de voz (~750 MB)"
 PYTHONPATH="$APP" "$DATOS/venv/bin/python" -m jarvis.descargar
 
 paso "Modelo local (~3 GB)"
@@ -58,6 +59,9 @@ paso "i3"
 I3="$HOME/.config/i3/config"; [ -f "$I3" ] || I3="$HOME/.i3/config"
 MOD="$(sed -nE 's/^[[:space:]]*set[[:space:]]+\$mod[[:space:]]+([^[:space:]]+).*/\1/p' "$I3" 2>/dev/null | head -1)"; MOD="${MOD:-Mod4}"
 cat > "$CONF/i3.conf" <<EOF
+# Navegador de Jarvis, si eliges donde = "escritorio": al 9 y sin quitarte el foco.
+assign [class="JarvisFondo"] 9
+no_focus [class="JarvisFondo"]
 exec --no-startup-id systemctl --user import-environment DISPLAY XAUTHORITY I3SOCK DBUS_SESSION_BUS_ADDRESS && systemctl --user restart jarvis
 bindsym $MOD+F9 exec --no-startup-id $HOME/.local/bin/jarvis no
 bindsym $MOD+F10 exec --no-startup-id $HOME/.local/bin/jarvis si
@@ -73,6 +77,8 @@ if [ -f "$I3" ] && ! grep -qF "jarvis/i3.conf" "$I3"; then
     else cp "$I3.antes-de-jarvis" "$I3"; echo "Choca con tus atajos: he restaurado tu config. Edita $CONF/i3.conf y añade: include $CONF/i3.conf"; fi
   else echo "Para hacerlo tú: include $CONF/i3.conf"; fi
 fi
+
+[ -f "$I3" ] && grep -qF "jarvis/i3.conf" "$I3" && { i3-msg reload >/dev/null 2>&1 || true; }
 
 paso "Gemini (opcional, gratis)"
 if [ ! -s "$CONF/clave-nube" ]; then

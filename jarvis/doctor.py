@@ -20,7 +20,7 @@ def di(ok, que, arreglo=""):
 def main():
     cfg = cargar()
     print("Programas")
-    for b in ("xdotool", "tesseract", "i3-msg", "parec", "pacat", "pactl", "gtk-launch", "xdg-open", "zenity"):
+    for b in ("xdotool", "tesseract", "i3-msg", "parec", "pacat", "pactl", "gtk-launch", "xdg-open", "zenity", "Xvfb", "xauth"):
         di(shutil.which(b) is not None, b, "vuelve a ejecutar instalar.sh")
     di(bool(os.environ.get("DISPLAY")), "DISPLAY", "ejecútalo dentro de i3")
     r = subprocess.run([os.environ.get("JARVIS_PY_SISTEMA", "/usr/bin/python3"), "-c",
@@ -56,6 +56,9 @@ def main():
             di(len(x) > 8000 and int(abs(x).max()) > 0, f"micrófono (pico {int(abs(x).max()) if len(x) else 0}/32767)", "revisa el micro en pavucontrol")
         except Exception as e:
             di(False, f"micrófono: {e}")
+
+    from .navegador import ejecutable
+    di(ejecutable(cfg["fondo"]) is not None, "navegador para Jarvis", "sudo pacman -S chromium")
 
     print("Nube")
     import threading
