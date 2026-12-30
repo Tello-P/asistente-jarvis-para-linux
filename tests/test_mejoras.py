@@ -104,17 +104,96 @@ def test_el_rm_de_jarvis_usa_la_papelera(tmp_path):
 
 
 def test_avisos(n):
-    n.avisos = Avisos(n.mem, n.avisa)
+    n.avisos, n.pausa = Avisos(n.mem), 0
     i = lambda t: rapidas.intenta(t, n.h)
     assert i("Ponme un temporizador de 10 minutos") == "Le aviso en 10 minutos."
     assert i("Recuérdame en una hora y media que saque la basura") == "Se lo recuerdo en 1 hora y 30 minutos."
     assert i("Recuérdame llamar a Marta en 5 minutos") == "Se lo recuerdo en 5 minutos."
     assert {t for _, _, t in n.avisos.lista()} == {"", "saque la basura", "llamar a marta"}
-    assert "5 minutos" in i("¿Cuánto queda para el temporizador?")
+    assert "10 minutos" in i("¿Cuánto queda para el temporizador?") and "5 minutos" in i("¿Cuánto queda para el aviso?")
     assert i("cancela los temporizadores") == "Quitado."
-    n.avisos.pon(-1, "la reunión")
-    n.avisos.vencidos()
-    assert "la reunión" in n.cola.get_nowait()[2] and not n.avisos.lista()
+    assert {t for _, _, t in n.avisos.lista()} == {"saque la basura", "llamar a marta"}      # los recordatorios siguen
+    assert i("quita los recordatorios") is None                 # hay varios: lo decide el modelo
+    assert n.avisos.quita(todos=True) == 2
+    dicho = []
+    n.voz.decir = dicho.append
+    n.avisos.pon(-1)
+    n.mira_avisos(0)
+    n.da_aviso(n.cola.get_nowait())
+    assert "temporizador" in dicho[0] and not n.avisos.lista()
+
+
+class Pantalla:
+    """Escritorio falso: cada foto sale de guion(segundos)."""
+    def __init__(self, guion):
+        self.guion, self.t0, self.leido = guion, time.time(), []
+
+    monitor = lambda self: (0, 0, 800, 800)
+    raton = lambda self: (0, 0)
+    activa = lambda self: None
+    elementos = lambda self: (None, self.leido)
+    captura = lambda self, r: (self._toma(*r), (0, 0))
+
+    def _toma(self, *r):
+        from PIL import Image
+        a = np.zeros((800, 800, 3), np.uint8)
+        self.guion(a, time.time() - self.t0)
+        return Image.fromarray(a)
+
+
+def con_pantalla(n, guion):
+    n.h.esc = n.esc = Pantalla(guion)
+    n.h.usar("captura", {}, claude=True)                        # el modelo la ha visto así
+    n.esc.t0 = time.time()
+    return lambda **a: n.h.usar("esperar", a, claude=True)
+
+
+def test_espera_lo_justo(n):
+    def carga(a, t):
+        if t > 0.6:
+            a[100:300, 100:500] = 200
+    espera_ = con_pantalla(n, carga)
+    t = time.time()
+    r, img = espera_(maximo=12)
+    assert "ha cambiado" in r and img and 0.6 < time.time() - t < 2.2
+    t = time.time()
+    r = espera_(maximo=1)[0]                                    # ya la ha visto así: nada nuevo
+    assert "no ha cambiado" in r and time.time() - t >= 1
+    n.esc.guion = lambda a, t: a.__setitem__((slice(100, 300), slice(100, 500)), 90)
+    t = time.time()                                             # cambió mientras el modelo pensaba
+    assert "ha cambiado" in espera_(maximo=12)[0] and time.time() - t < 1.2
+
+
+def test_un_sleep_a_ciegas_tambien_espera_lo_justo(n):
+    con_pantalla(n, lambda a, t: a.__setitem__(slice(0, 300 if t > 0.5 else 0), 200))
+    t = time.time()
+    r, img = n.h.usar("comando", {"cmd": "sleep 12"}, claude=True)
+    assert "ha cambiado" in r and img and time.time() - t < 2.5
+    n.h.confirmar = lambda *a: True
+    assert n.h.usar("comando", {"cmd": "sleep 0; echo hola"}, claude=True) == ("hola", None)
+
+
+def test_una_cuenta_atras_no_la_despierta_siempre(n):
+    def cuenta(a, t):
+        a[40:80, 300:380] = 50 + 30 * int(t)                    # un número que cambia solo
+        if t > 4:
+            a[300:600, 100:600] = 250                           # y al final, el resultado
+    espera_ = con_pantalla(n, cuenta)
+    espera_(maximo=12)
+    assert time.time() - n.esc.t0 < 4
+    r = espera_(maximo=12)[0]
+    assert "ha cambiado" in r and 4 <= time.time() - n.esc.t0 < 6
+
+
+def test_espera_a_un_texto(n):
+    def fases(a, t):
+        a[:200 if t < 1 else 500] = 80 if t > 0.3 else 0
+        n.esc.leido = [{"nombre": "Puntuación: 90" if t > 1 else "Calculando", "valor": ""}]
+    espera_ = con_pantalla(n, fases)
+    r = espera_(maximo=8, texto="puntuacion")[0]
+    assert "ha cambiado" in r and 1 <= time.time() - n.esc.t0 < 3
+    assert "Ya se ve" in espera_(maximo=8, texto="Puntuación")[0]
+    assert "no ha salido" in espera_(maximo=1, texto="otra cosa")[0]
 
 
 def test_para_mientras_pregunta(n):

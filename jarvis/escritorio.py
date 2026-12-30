@@ -15,7 +15,7 @@ from PIL import Image
 from Xlib import X, display
 from Xlib.ext import xtest
 
-from .config import Cancelado
+from .config import Cancelado, sin_animo
 
 AQUI = Path(__file__).parent
 PY_SISTEMA = os.environ.get("JARVIS_PY_SISTEMA", "/usr/bin/python3")
@@ -44,6 +44,8 @@ class Overlay:
                 self.al_boton(m["boton"])
 
     def __call__(self, op, espera=False, **datos):
+        if isinstance(datos.get("texto"), str):
+            datos["texto"] = sin_animo(datos["texto"])
         with self.lock:
             for _ in range(2):
                 try:
@@ -60,7 +62,7 @@ class Overlay:
         self("estado", estado=estado, texto=texto, **k)
 
     def log(self, tipo, texto):
-        print(f"[{tipo}] {texto}", file=sys.stderr, flush=True)
+        print(f"[{tipo}] {sin_animo(texto)}", file=sys.stderr, flush=True)
         self("log", tipo=tipo, texto=texto)
 
 
@@ -259,11 +261,12 @@ class Escritorio:
         self.mover(x, y)
         time.sleep(0.05)
         self._sigue()
-        self.ov("clic")
+        self.ov("clic", espera=True)
         self._boton({"izquierdo": 1, "medio": 2, "derecho": 3}[boton], 2 if doble else 1)
 
     def arrastrar(self, x1, y1, x2, y2):
         self.mover(x1, y1)
+        self.ov("clic", espera=True)
         xtest.fake_input(self.d, X.ButtonPress, 1)
         self.d.sync()
         try:

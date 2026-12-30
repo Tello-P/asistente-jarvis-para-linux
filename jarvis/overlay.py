@@ -3,26 +3,47 @@
 Usa ventanas recortadas (XShape), así que no hace falta compositor. Los clics la
 atraviesan: nunca estorba al ratón.
 """
+import ctypes
 import json
 import math
 import sys
-from collections import deque
 
 import cairo
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+from gi.repository import Gdk, GdkX11, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 COLOR = {"escuchando": "#6fb8e8", "pensando": "#d9b36c", "actuando": "#7fc98f", "hablando": "#7fc98f",
-         "confirmar": "#f0a35e", "claude": "#d9b36c", "listo": "#8b94a4", "error": "#f07a6a"}
+         "confirmar": "#f0a35e", "claude": "#d9b36c", "listo": "#8b94a4", "error": "#f07a6a", "pausa": "#e8d36b"}
 FONDO, BORDE, TEXTO, TENUE = "#12151b", "#262c38", "#e9ebef", "#8b94a4"
 ANCHO, MARGEN, RADIO = 380, 16, 14
 
 
 def rgb(h):
     return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+def sin_sombra(ventana):
+    """Los compositores (picom) dibujan la sombra del cuadrado entero, no de la forma
+    recortada, y se ve un cuadro negro. Con esta propiedad no se la ponen."""
+    try:
+        x = ctypes.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x.XInternAtom.restype = ctypes.c_ulong
+        x.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        Gdk.Display.get_default().sync()        # la ventana ya tiene que existir en el servidor
+        d = x.XOpenDisplay(None)
+        if d:
+            x.XChangeProperty(d, GdkX11.X11Window.get_xid(ventana), x.XInternAtom(d, b"_GTK_FRAME_EXTENTS", 0),
+                              6, 32, 0, (ctypes.c_ulong * 4)(), 4)      # 6 = XA_CARDINAL
+            x.XCloseDisplay(d)
+    except (OSError, AttributeError) as e:
+        print("sombra:", e, file=sys.stderr, flush=True)
 
 
 class Capa(Gtk.Window):
@@ -38,6 +59,7 @@ class Capa(Gtk.Window):
         self.connect("draw", lambda _, cr: self.pintar(cr) or True)
         self.realize()
         self.get_window().input_shape_combine_region(cairo.Region(), 0, 0)
+        sin_sombra(self.get_window())
 
     def recorta(self, w, h, dibuja):
         s = cairo.ImageSurface(cairo.FORMAT_A1, w, h)
@@ -128,6 +150,7 @@ class Panel(Capa):
         self.dice = self.detalle = ""
         self.tareas, self.pregunta, self.activo = [], None, False
         self.botones, self.al_pulsar = [], al_pulsar
+        self.pausado, self.sordo = False, False
         self.w, self.h = ANCHO, 44
         super().__init__(ANCHO, 44)
         self.suave = self.get_visual() == self.get_screen().get_rgba_visual() and self.get_screen().is_composited()
@@ -156,13 +179,13 @@ class Panel(Capa):
         util, y = ANCHO - 2 * MARGEN, 13
         lista = list(self.tareas)
         if self.activo:
-            principal = self.pregunta["motivo"] if self.pregunta else self.dice if self.estado in ("hablando", "listo") and self.dice else self.titulo
+            principal = self.pregunta["motivo"] if self.pregunta else self.dice if self.estado in ("hablando", "listo", "pausa") and self.dice else self.titulo
             lay = self.disena("Noto Sans 11", principal or " ", util - 20, 5)
             tw, th = lay.get_pixel_size()
             P.append((MARGEN + 20, y, lay, TEXTO))
             self.punto = y + min(th, 22) / 2
             y += th
-            extra = "" if self.pregunta or self.estado in ("hablando", "listo", "escuchando") else self.detalle
+            extra = "" if self.pregunta or self.estado in ("hablando", "listo", "escuchando", "pausa") else self.detalle
             if extra:
                 lay = self.disena("Noto Sans 9", extra, util - 20, 2)
                 P.append((MARGEN + 20, y + 4, lay, TENUE))
@@ -181,7 +204,16 @@ class Panel(Capa):
                     lw, lh = lay.get_pixel_size()
                     P.append((x + (mitad - lw) / 2, y + 10 + (34 - lh) / 2, lay, FONDO if cual == "si" else TEXTO))
                 y += 44
-            ancho = ANCHO if lista or self.pregunta or extra or th > 26 else int(max(150, tw + 20 + 2 * MARGEN))
+            hablando = not self.pregunta and self.estado in ("hablando", "pausa")
+            if hablando:
+                for k, (cual, t) in enumerate((("sigue", "Seguir") if self.pausado else ("calla", "Callar"), ("cierra", "Cerrar"))):
+                    x = ANCHO - MARGEN - 148 + k * 78
+                    bot.append((cual, x, y + 8, 70, 26))
+                    lay = self.disena("Noto Sans 9", t, 70)
+                    lw, lh = lay.get_pixel_size()
+                    P.append((x + (70 - lw) / 2, y + 8 + (26 - lh) / 2, lay, TEXTO))
+                y += 34
+            ancho = ANCHO if lista or self.pregunta or extra or hablando or th > 26 else int(max(150, tw + 20 + 2 * MARGEN))
         else:
             ancho = ANCHO
         if lista and self.activo:
@@ -220,7 +252,7 @@ class Panel(Capa):
         if not self.suave:
             self.recorta(w, h, lambda cr: (redondo(cr, 0, 0, w, h, RADIO), cr.fill()))
         # Solo los botones reciben clics; el resto se atraviesa.
-        reg = cairo.Region([cairo.RectangleInt(int(a), int(b), int(c), int(e)) for _, a, b, c, e in self.botones])
+        reg = cairo.Region([cairo.RectangleInt(int(a), int(b), int(c), int(e)) for _, a, b, c, e in ([] if self.sordo else self.botones)])
         self.get_window().input_shape_combine_region(reg, 0, 0)
         self.queue_draw()
 
@@ -256,7 +288,7 @@ class Panel(Capa):
                 redondo(cr, MARGEN, y, max(3, (w - 2 * MARGEN) * f), 3, 1.5)
                 cr.fill()
         for cual, x, y, a, b in bot:
-            cr.set_source_rgb(*rgb({"si": TEXTO, "no": "#262c38"}.get(cual, "#1a1e26")))
+            cr.set_source_rgb(*rgb({"si": TEXTO, "": "#1a1e26"}.get(cual, "#262c38")))
             redondo(cr, x, y, a, b, 8)
             cr.fill()
         for x, y, lay, color in P:
@@ -329,6 +361,11 @@ class App:
         self.refresca()
         return False
 
+    def oye_clics(self):
+        self.panel.sordo = False
+        self.refresca()
+        return False
+
     def quita_marca(self):
         self.t_marca = 0
         self.marca.hide()
@@ -376,8 +413,16 @@ class App:
                 GLib.source_remove(self.t_marca)
             self.marca.poner(*m["rect"], m.get("texto", ""), self.halo.color)
             self.t_marca = GLib.timeout_add(m.get("ms", 1800), self.quita_marca)
+        elif op == "pausado":
+            p.pausado = m["valor"]
+            self.refresca()
         elif op == "clic":
             self.halo.pulso = 12
+            p.sordo = True              # el clic es de Jarvis: que no pulse sus propios botones
+            self.refresca()
+            GLib.timeout_add(700, self.oye_clics)
+            Gdk.Display.get_default().sync()
+            print(json.dumps({"ok": 1}), flush=True)
         elif op in ("ocultar", "mostrar"):
             self.oculto = op == "ocultar"
             self.refresca()

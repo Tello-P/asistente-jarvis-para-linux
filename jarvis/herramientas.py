@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
+
 from . import papelera, politica
 from .config import Cancelado
 
@@ -38,6 +40,26 @@ def _n(d, **k):
     return {"type": "integer", "description": d, **k}
 
 
+DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+
+
+def fecha(ts):
+    return "la próxima vez que se encienda" if ts is None else time.strftime(f"{DIAS[time.localtime(ts).tm_wday]} %d/%m/%Y a las %H:%M", time.localtime(ts))
+
+
+def cuando_es(s):
+    """Hora de un aviso en segundos, o None si es para el próximo encendido."""
+    s = s.strip().lower()
+    if s == "encender":
+        return None
+    if m := re.fullmatch(r"\+\s*(\d+)\s*(m|min|h|d)", s):
+        return time.time() + int(m[1]) * {"h": 3600, "d": 86400}.get(m[2], 60)
+    try:
+        return time.mktime(time.strptime(s.replace("t", " ")[:16], "%Y-%m-%d %H:%M"))
+    except ValueError:
+        raise ValueError(f"«cuando» debe ser AAAA-MM-DD HH:MM, +10m, +2h o encender; ahora es {fecha(time.time())}") from None
+
+
 MOTIVO = _s("qué haces y por qué, en pocas palabras")
 BOTON = _s("botón", enum=["izquierdo", "derecho", "medio"], opcional=True)
 
@@ -59,8 +81,16 @@ def _esquemas():
         "ventanas": ("Lista las ventanas abiertas y su escritorio.", m(), False),
         "i3": ("Orden de i3: 'workspace 2', '[class=\"firefox\"] focus', 'fullscreen toggle'.", m(orden=_s("orden")), False),
         "comando": ("Ejecuta un comando de bash y devuelve su salida. Lo mejor para archivos, sistema e información.", m(cmd=_s("comando")), False),
-        "recordar": ("Guarda un dato del usuario para siempre. Nombra a quién, qué web o qué carpeta se refiere. Con sustituye, reemplaza un recuerdo que ya no es cierto.", m(texto=_s("dato, como frase completa"), sustituye=_n("número del recuerdo viejo, de buscar_memoria", opcional=True)), False),
+        "recordar": ("Guarda un dato duradero del usuario para siempre. No avisa: para eso está avisar. Nombra a quién, qué web o qué carpeta se refiere. Con sustituye, reemplaza un recuerdo que ya no es cierto.", m(texto=_s("dato, como frase completa"), sustituye=_n("número del recuerdo viejo, de buscar_memoria", opcional=True)), False),
         "olvidar": ("Borra un recuerdo guardado.", m(consulta=_s("sobre qué es el recuerdo")), False),
+        "avisar": ("Programa un recordatorio: Jarvis lo dirá en voz alta a esa hora, o al encenderse si estaba apagado.",
+                   m(texto=_s("qué recordarle, en infinitivo y de usted: «llamar a su madre»"),
+                     cuando=_s("«AAAA-MM-DD HH:MM», «+10m», «+2h» o «encender» (la próxima vez que se encienda Jarvis)"),
+                     repetir=_s("si se repite", enum=["diario", "semanal"], opcional=True)), False),
+        "avisos": ("Lista los recordatorios programados, con su número.", m(), False),
+        "quitar_aviso": ("Cancela un recordatorio programado. Para cambiarlo, quítalo y crea otro.", m(id=_n("número en avisos")), False),
+        "esperar": ("Espera a que cambie la pantalla y se quede quieta (cargas, animaciones, resultados). Vuelve en cuanto ocurre y trae la imagen: no hace falta captura después.",
+                    m(maximo=_n("segundos como mucho; por defecto 15", opcional=True), texto=_s("si sabes qué va a aparecer: no vuelve hasta verlo", opcional=True)), False),
         "web_abrir": ("Abre una página en el navegador propio de Jarvis, invisible para el usuario. Devuelve texto y elementos numerados.", m(url=_s("dirección http(s)")), False),
         "web_leer": ("Vuelve a leer la página; con buscar, solo los elementos que lo contengan.", m(buscar=_s("filtro", opcional=True)), False),
         "web_clic": ("Clic en un elemento de la página.", m(id=_n("número")), False),
@@ -77,10 +107,14 @@ def _esquemas():
 
 ESQUEMAS = _esquemas()
 SOLO_FRENTE, SOLO_FONDO, SOLO_CLAUDE = {"segundo_plano"}, {"progreso"}, {"pasar_a_opus"}
-SIN_EFECTO = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "web_leer", "progreso", "pasar_a_opus"}
-PANTALLA = {"ver_pantalla", "pasos", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3"}
+SIN_EFECTO = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "web_leer", "progreso", "pasar_a_opus", "esperar", "avisos"}
+PANTALLA = {"ver_pantalla", "pasos", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3", "esperar"}
 CON_VISTA = {"clic", "escribir", "pasos", "abrir"}      # devuelven también cómo queda la ventana
 VISUALES = {"pasos", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "i3"}
+
+
+SOLO_ESPERA = re.compile(r"\s*sleep\s+(\d+(?:\.\d+)?)([sm]?)\s*;?\s*$")
+MINIMO = 10             # bloques de 8x8 que tienen que cambiar para que cuente
 
 
 class Herramientas:
@@ -98,6 +132,9 @@ class Herramientas:
         self.els, self.ventana_els = [], None
         self.tocado = None              # [tipo, nombre] del último elemento usado
         self.cap = None                 # (ox, oy, escala) de la última captura
+        self.visto = None               # cómo estaba la pantalla la última vez que la miró el modelo
+        self.inquieto = None            # zona pequeña que cambia sola (un reloj, una cuenta atrás)
+        self.ve = False                 # ¿quien pregunta puede ver imágenes?
         self.proc = None
 
     def lista(self, claude=False):
@@ -122,6 +159,9 @@ class Herramientas:
             self.ov.estado("claude" if claude else "actuando", "Trabajando")
             if nombre not in SIN_EFECTO:
                 self.actuado = True
+                if not SOLO_ESPERA.match(str(args.get("cmd", ""))):
+                    self.inquieto = None
+            self.ve = claude or nube
             try:
                 if self.tarea and nombre in PANTALLA:
                     self._usa_virtual()
@@ -169,6 +209,7 @@ class Herramientas:
         if len(els) < 3:
             return ""
         self.els, self.ventana_els = els[:80], v["id"]
+        self.visto = self._foto()
         return "\nAhora se ve (números nuevos):\n" + self._listado(v)
 
     # ---- pantalla virtual ----
@@ -211,6 +252,7 @@ class Herramientas:
         v, self.els = self.esc.elementos()
         self.els = self.els[:80]
         self.ventana_els = v and v["id"]
+        self.visto = self._foto()
         return self._listado(v)
 
     def _listado(self, v):
@@ -223,13 +265,102 @@ class Herramientas:
 
     def _captura(self):
         self.ov.log("hace", "Hago una captura")
+        return self._imagen()
+
+    def _imagen(self):
         img, (ox, oy) = self.esc.captura(self.esc.monitor())
         f = max(1, img.width / 1280)
         self.cap = (ox, oy, f)
         img = img.resize((round(img.width / f), round(img.height / f)))
         b = io.BytesIO()
         img.save(b, "JPEG", quality=82)
+        self.visto = self._foto()
         return f"Captura de {img.width}x{img.height}", base64.b64encode(b.getvalue()).decode()
+
+    # ---- esperar ----
+    def _foto(self):
+        """La pantalla en miniatura (un valor por bloque de 8x8), para saber si cambia. None si no se puede."""
+        try:
+            x, y, w, h = self.esc.monitor()
+            img = self.esc._toma(x, y, w, h).convert("L").reduce(8)
+            return np.asarray(img, np.int16)
+        except Exception:
+            return None
+
+    def _tapa(self, forma):
+        """Bloques que no cuentan: el panel de Jarvis y el cursor con su halo."""
+        fuera = np.zeros(forma, bool)
+        if self.env:
+            return fuera                        # en la pantalla virtual no hay panel
+        esquina, (alto, ancho) = self.cfg["pantalla"]["panel"], forma
+        f = slice(0, 45) if "arriba" in esquina else slice(max(0, alto - 45), alto)
+        fuera[f, slice(0, 52) if "izquierda" in esquina else slice(max(0, ancho - 52), ancho)] = True
+        (x, y, *_), (cx, cy) = self.esc.monitor(), self.esc.raton()
+        i, j = int(cy - y) // 8, int(cx - x) // 8
+        fuera[max(0, i - 5):max(0, i + 6), max(0, j - 5):max(0, j + 6)] = True
+        return fuera
+
+    def _esperar(self, maximo=15, texto=""):
+        maximo = min(60.0, max(0.5, float(maximo)))
+        self.ov.log("hace", f"Espero a que salga «{texto[:60]}»" if texto else "Espero a que cambie la pantalla")
+        t0 = time.time()
+        base, antes = self.visto, self._foto()
+        if antes is None:                       # sin forma de mirar: espera normal
+            if self.cancel.wait(maximo):
+                raise Cancelado()
+            return f"Han pasado {maximo:.0f} s"
+        if base is None or base.shape != antes.shape:
+            base = antes
+        fuera, quieta, cambia, movido = self._tapa(antes.shape), 0, None, None
+        busca = politica.normaliza(texto).strip()
+        if busca and self._se_lee(busca):
+            return self._visto(f"Ya se ve «{texto}»")
+        while time.time() - t0 < maximo:
+            if self.cancel.wait(0.2):
+                raise Cancelado()
+            ahora = self._foto()
+            if ahora is None or ahora.shape != base.shape:
+                base = antes = ahora if ahora is not None else antes
+                continue
+            fuera |= self._tapa(base.shape)
+            dif = (abs(ahora - base) > 10) & ~fuera
+            quieta = quieta + 1 if ((abs(ahora - antes) > 10) & ~fuera).sum() < MINIMO else 0
+            antes = ahora
+            if self.inquieto is not None and self.inquieto.shape == dif.shape:
+                dif &= ~self.inquieto
+            if dif.sum() < MINIMO:
+                cambia = None
+                continue
+            cambia = cambia or time.time()
+            if quieta < 2 and time.time() - cambia < 3:
+                continue                        # aún se está moviendo
+            if busca and not self._se_lee(busca):
+                base, cambia = ahora, None
+                continue
+            movido = dif
+            break
+        s = time.time() - t0
+        if movido is None:
+            return self._visto(f"En {s:.0f} s no ha {'salido «' + texto + '»' if texto else 'cambiado nada'}")
+        # Si solo cambia un trozo pequeño, la próxima espera seguida no se despierta por él.
+        if movido.mean() < 0.03:
+            i, j = np.nonzero(movido)
+            zona = np.zeros(movido.shape, bool)
+            zona[max(0, i.min() - 1):i.max() + 2, max(0, j.min() - 1):j.max() + 2] = True
+            if zona.mean() < 0.05:
+                self.inquieto = zona if self.inquieto is None or self.inquieto.shape != zona.shape else self.inquieto | zona
+        return self._visto(f"La pantalla ha cambiado; he esperado {s:.1f} s")
+
+    def _se_lee(self, busca):
+        """¿Está ese texto en la ventana activa?"""
+        _, els = self.esc.elementos()
+        return busca in politica.normaliza(" ".join(f"{e['nombre']} {e['valor']}" for e in els))
+
+    def _visto(self, r):
+        if not self.ve:
+            return r + ". Usa ver_pantalla."
+        t, img = self._imagen()
+        return f"{r}. {t}", img
 
     # ---- ratón ----
     def _clic(self, id, boton="izquierdo", doble=False):
@@ -437,6 +568,8 @@ class Herramientas:
         return "Error: " + r[:300] if '"success":false' in r or "ERROR" in r else "Hecho"
 
     def _comando(self, cmd):
+        if (m := SOLO_ESPERA.match(cmd)) and self.esc:      # esperar a ciegas casi siempre sobra
+            return self._esperar(float(m[1]) * (60 if m[2] == "m" else 1))
         if not self._permiso(self._riesgo("comando", cmd), cmd):
             return self.NO
         self.ov.log("hace", f"$ {cmd[:300]}")
@@ -488,6 +621,24 @@ class Herramientas:
         self.mem.olvidar(r[0][0])
         self.ov.log("hace", f"Olvido: {r[0][3][:200]}")
         return f"Olvidado: «{r[0][3]}»"
+
+    def _avisar(self, texto, cuando, repetir=""):
+        if not texto.strip():
+            return "Error: falta qué recordar"
+        ts = cuando_es(cuando)
+        if ts and ts <= time.time():
+            return f"Error: esa hora ya ha pasado; ahora es {fecha(time.time())}"
+        if repetir and (repetir not in ("diario", "semanal") or not ts):
+            return "Error: para repetir hacen falta fecha y hora, y «diario» o «semanal»"
+        i = self.mem.avisar(texto, ts, repetir)
+        self.ov.log("hace", f"Aviso {i}: {texto[:150]} · {fecha(ts)} {repetir}")
+        return f"Programado: {fecha(ts)}{', ' + repetir if repetir else ''}"
+
+    def _avisos(self):
+        return "\n".join(f"{i}. {t} · {fecha(c)} {r}".rstrip() for i, t, c, r in self.mem.avisos()) or "No hay ninguno"
+
+    def _quitar_aviso(self, id):
+        return "Quitado" if self.mem.quita_aviso(int(id)) else "Error: no existe ese aviso"
 
     def _buscar_memoria(self, consulta):
         self.ov.log("hace", f"Busco en mi memoria: {consulta[:100]}")

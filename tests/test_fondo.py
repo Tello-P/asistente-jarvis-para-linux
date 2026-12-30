@@ -23,7 +23,7 @@ def n(tmp_path):
     x.abierta = x.ocupado = x.cortado = False
     x.volumen, x.sin_eco, x.confirmacion, x.vence, x.a_medias, x.t_medias = 0.1, True, None, 0, "", 0
     x.ov = type("O", (), {"__call__": lambda *a, **k: None, "log": lambda *a: None, "estado": lambda *a, **k: None})()
-    x.voz = S(texto="", fin=0, desde=0, hablando=False, calla=lambda: None, decir=lambda t: None)
+    x.voz = S(texto="", fin=0, desde=0, hablando=False, calla=lambda: None, decir=lambda t: None, pausada=False, activa=False, pausa=lambda: None, sigue=lambda: None)
     x.esc = S(t_clic=0)
     x.mem = Memoria(tmp_path / "m.db", {}, lambda t: np.ones(8))
     x.h = Herramientas(x.cfg, None, x.ov, x.mem, x.confirmar, x.cancel, x)

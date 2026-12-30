@@ -72,6 +72,7 @@ def test_memoria(tmp_path):
     assert m.buscar("cómo se llama mi perro")[0][0] == a
     assert m.buscar('perro" OR ( *')[0][0] == a
     assert [x[2] for x in m.ultimos()] == ["hola", "buenas"]
+    assert m.ultimos(4, 60) and not m.ultimos(4, -60)
     m2 = Memoria(tmp_path / "m.db", {}, falso_embed)      # persiste
     assert len(m2.recuerdos()) == 2 and m2.olvidar(a) and not m2.buscar("perro", tipo="recuerdo")
 
@@ -103,6 +104,9 @@ def test_rapidas(monkeypatch):
     r = lambda t: rapidas.intenta(t, h)
     assert r("Abre Firefox.") == "Abro Firefox." and h.usos[-1][0] == "abrir"
     assert r("abre firefox y busca gatos") is None and r("abre la nevera") is None
+    for t in ("Ábreme Firefox", "¿Puedes abrir Firefox?", "Vale, Jarvis, abre el Firefox ya", "Quiero que me abras Firefox", "Quiero que abras la aplicación Firefox"):
+        h.usos.clear()
+        assert r(t) == "Abro Firefox." and h.usos == [("abrir", {"nombre": "firefox"})], t
     assert r("Ve al escritorio tres") == "Escritorio 3." and h.usos[-1][1] == {"orden": "workspace number 3"}
     assert r("¿Qué hora es?").startswith("Son las")
     r("Sube el volumen un 20%"), r("baja el volumen"), r("pon el volumen al 30 por ciento"), r("sube el volumen al 80")

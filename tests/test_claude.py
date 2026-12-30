@@ -12,10 +12,10 @@ from jarvis.claude import Claude
 from jarvis.config import Cancelado
 from jarvis.nucleo import Nucleo
 
-FALSO = '''#!%s
-import json, sys, time
+FALSO = '''import json, sys, time
 guion = json.load(open("%s/guion.json"))
 log = open("%s/entrada", "a")
+open("%s/usos", "a").write(" ".join(sys.argv[1:]).replace("\\n", " ") + "\\n")
 opus = "opus" in sys.argv
 for l in sys.stdin:
     m = json.loads(l)
@@ -23,7 +23,11 @@ for l in sys.stdin:
     if m["type"] == "control_request":
         print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True}), flush=True)
         continue
-    for e in guion["opus" if opus else "normal"].pop(0):
+    # Los turnos ya gastados se apuntan en disco: el siguiente proceso sigue por donde iba.
+    turnos = guion["opus" if opus else "normal"]
+    turno = turnos.pop(0)
+    json.dump(guion, open("%s/guion.json", "w"))
+    for e in turno:
         print(json.dumps(e), flush=True)
 '''
 
@@ -33,13 +37,15 @@ def falso(tmp_path, monkeypatch):
     def hace(normal, opus=(), **cfg):
         (tmp_path / "guion.json").write_text(json.dumps({"normal": normal, "opus": list(opus)}))
         exe = tmp_path / "claude-falso"
-        exe.write_text(FALSO % (sys.executable, tmp_path, tmp_path))
+        (tmp_path / "falso.py").write_text(FALSO % ((tmp_path,) * 4))
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tmp_path}/falso.py" "$@"\n')     # la ruta puede llevar espacios
         exe.chmod(0o700)
         monkeypatch.setattr(Claude, "ejecutable", staticmethod(lambda: str(exe)))
         monkeypatch.setattr(claude, "DATOS", tmp_path)
         ov = S(log=lambda *a: None, estado=lambda *a, **k: None)
         c = Claude({**config.DEFECTO["claude"], **cfg}, ov, threading.Event(), "H")
         c.entrada = lambda: (tmp_path / "entrada").read_text().splitlines()
+        c.usos = lambda: (tmp_path / "usos").read_text().splitlines()
         creados.append(c)
         return c
     creados = []
@@ -125,3 +131,31 @@ def test_si_claude_falla_sigue_la_reserva_sin_repetir(falso):
     n.nube = S(lista=lambda: True, responder=lambda ctx: vistos.append(ctx[-1]["content"]) or "Desde la reserva")
     assert n.piensa("abre eso") == "Desde la reserva"
     assert "YA están hechos" in vistos[0] and "mkdir x" in vistos[0]
+
+
+def test_retoma_la_tarea_interrumpida(falso):
+    s = lambda i: {"type": "system", "session_id": i}
+    abre = usa("abrir", que="krillion")
+    c = falso([[s("s1"), abre], [s("s1"), bien("Terminado.")], [s("s2"), bien("Hecho.")],
+               [{"type": "result", "result": "No conversation found", "is_error": True}], [s("s3"), bien("De nuevo.")]])
+
+    def corta():
+        while not c.pasos:
+            time.sleep(0.01)
+        c.cancel.set()
+    threading.Thread(target=corta).start()
+    with pytest.raises(Cancelado):
+        c.principal(CTX, texto="resuelve el juego")
+    c.cierra()
+    c.cancel.clear()
+    otro = Claude(c.cfg, c.ov, c.cancel, "H")               # tras reiniciar Jarvis también
+    try:
+        assert otro.principal(CTX, texto="sigue") == "Terminado." and "--resume s1" in c.usos()[-1]
+        assert "se interrumpió" in c.entrada()[-1]
+        assert otro.principal(CTX, texto="abre spotify") == "Hecho." and "tarea anterior" not in c.entrada()[-1]      # ya acabada: tarea nueva
+        f = claude.DATOS / "claude/ultima.json"
+        f.write_text(json.dumps({**json.loads(f.read_text()), "sesion": "perdida", "pasos": ["abrir krillion"]}))
+        assert otro.principal(CTX, texto="continúa con eso") == "De nuevo."
+        assert "--resume perdida" in c.usos()[-2] and "--resume" not in c.usos()[-1] and "krillion" in c.entrada()[-1]
+    finally:
+        otro.cierra()

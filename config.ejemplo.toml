@@ -5,12 +5,29 @@
 # umbral = 0.35            # inglés: súbelo si se activa solo; bájalo si no te oye
 # umbral_es = 0.6          # acento español: igual (prueba con `jarvis micro`)
 # espanol = true
-# oido = "parakeet"        # o "whisper" (más lento)
+# hey_claude = true        # «hey Claude» también lo despierta
+# umbral_claude = 0.97
+# mi_voz = true            # usa lo aprendido con `jarvis entrena`
+# solo_nombre = true       # basta con «Jarvis» o «Claude»; false = gasta menos procesador
+# oido = "doble"           # Parakeet + Canary; "parakeet" = 1 GB menos; "whisper" = más lento
+# whisper = "small"        # con los otros solo busca el nombre
+# nube_url = "https://api.groq.com/openai/v1"     # transcriptor externo; antes, `jarvis clave-voz`
+# nube_modelo = "whisper-large-v3-turbo"
+# micro_volumen = 80       # % del micro mientras Jarvis está en marcha; 0 = no tocarlo
+# interrumpir = true       # false = la voz de la habitación no le corta («modo charla»)
 # motor = "pocket"         # voz natural; "piper" = ligera
 # pocket = "charles"       # charles, paul, george, peter_yearsley, stuart_bell, javert, michael...
-# velocidad = 1.25
-# tono = 5                 # semitonos; más = más agudo, 0 = el original
+# velocidad = 1.1
+# tono = 2                 # semitonos; más = más agudo y cuesta más entenderle, 0 = el original
 # expresividad = 1.0       # 0.7 = más formal
+# piper = "es_ES-davefx-medium"   # voz ligera y de reserva: cualquiera de Piper puesta en la carpeta «voces»
+# piper_hablante = 0
+# voz_muestra = "~/voz.wav"    # imita esta grabación, en vez de la voz de «pocket»
+# voz_animos = { bien = "hf://…/alegre.wav", mal = "hf://…/triste.wav", serio = "hf://…/tranquilo.wav" }   # la misma persona con otro ánimo
+# voz_modelo = "spanish"       # estas cuatro, solo con voz_muestra; "spanish_24l" = más calidad y más lento
+# voz_velocidad = 1.0
+# voz_pausa = 0.35             # recorta las pausas más largas que esto; 0 = naturales
+# voz_python = "/ruta/python"  # si pocket-tts está en otro entorno
 # solo_mi_voz = 0.45       # tras «aprende mi voz»: súbelo si obedece a otros, bájalo si a veces no te reconoce
 # dormir_min = 20          # minutos sin usarse para soltar ~1 GB de memoria; 0 = nunca
 # adelanta_s = 0.3         # pausa con la que ya va pensando

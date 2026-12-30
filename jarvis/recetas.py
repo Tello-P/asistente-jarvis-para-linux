@@ -7,7 +7,7 @@ import time
 from .politica import normaliza
 
 VALEN = {"abrir", "clic", "escribir", "tecla", "scroll", "i3"}
-MIRAR = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "pasos"}
+MIRAR = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "pasos", "esperar"}
 # Pide información o depende del momento: hay que pensarlo cada vez.
 NO = re.compile(r"\?|¿|\b(que|quien|cual|cuanto|cuando|como|dime|lee|leeme|resume|busca|explica|hoy|ahora|manana|ayer|hora|fecha|nuev[oa]s?|ultim[oa]s?"
                 r"|esto|eso|esta|ese|esa|aqui|ahi|otr[oa]|mismo|siguiente|anterior|envia\w*|manda\w*|borra\w*|elimina\w*|paga\w*|compra\w*)\b")

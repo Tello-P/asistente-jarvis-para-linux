@@ -60,15 +60,14 @@ def main():
     if v["motor"] == "pocket":
         intenta("voz natural (Pocket TTS)", pocket)
     intenta("voz", piper)
-    def parakeet():
-        import onnx_asr
-        onnx_asr.load_model(PARAKEET, str(DATOS / "parakeet"), quantization="int8")
 
-    from .voz import PARAKEET
-    if v["oido"] == "parakeet":
-        intenta("reconocimiento de voz (Parakeet, ~650 MB)", parakeet)
-    else:
-        intenta("reconocimiento de voz", whisper)
+    from .voz import CANARY, PARAKEET, carga_onnx
+    if v["oido"] in ("doble", "parakeet"):
+        intenta("reconocimiento de voz (Parakeet, ~650 MB)", lambda: carga_onnx(PARAKEET))
+    if v["oido"] == "doble":
+        intenta("segundo transcriptor (Canary, ~1 GB)", lambda: carga_onnx(CANARY))
+    if v["oido"] == "whisper" or v["solo_nombre"]:
+        intenta("reconocer su nombre (Whisper)", whisper)
 
 
 if __name__ == "__main__":

@@ -41,13 +41,14 @@ def intenta(texto, h):
         return bool(ACCION.match(t))
     original = texto.strip().strip("¿?¡!. ")
     t = re.sub(r"[¿?¡!.,]", "", normaliza(original)).strip()
-    t = re.sub(r"^(oye |hey )?jarvis ", "", t)
+    t = re.sub(r"^((oye|hey|vale|venga|bueno|pues|a ver|vamos a ver|[jyh]ar[vb]i[sz]|harvies|harris|cand[iy]s|candies|candice) )+", "", t)
     t = re.sub(r" (por favor|porfa)$|^(por favor|porfa) ", "", t)
 
-    if m := re.fullmatch(r"(?:abre|abreme|lanza|inicia)(?: (?:el|la|un|una))? (.+)", t):
+    if m := re.fullmatch(r"(?:(?:me )?(?:puedes|podrias|quiero|quiero que|necesito que)(?: me)? )?(?:abre|abreme|abrime|abras|abrir|abrirme|lanza|inicia|ejecuta)"
+                         r"(?: (?:el|la|un|una))?(?: (?:programa|aplicacion|app)(?: de)?)? (.+?)(?: (?:ya|ahora|anda|venga|porfa))?", t):
         if not re.search(r"\by\b|\be\b", m[1]) and h.busca_app(m[1])[1] >= 0.85:
             r = h.usar("abrir", {"nombre": m[1]})[0]
-            return "No he podido abrirlo." if r.startswith("Error") else f"Abro {original[-len(m[1]):]}."
+            return "No he podido abrirlo." if r.startswith("Error") else f"Abro {m[1][0].upper() + m[1][1:]}."
     if m := re.fullmatch(r"(?:pon|ponme|reproduce)(?: la)? (?:cancion|musica|algo)(?: de)? (.+?)(?: en (?:youtube|yutub)(?: music)?)?", t) \
             or re.fullmatch(r"(?:pon|ponme|reproduce) (.+) en (?:youtube|yutub)(?: music)?", t):
         return h.n.pon_musica(original[normaliza(original).find(m[1]):][:len(m[1])])
@@ -112,10 +113,14 @@ def intenta(texto, h):
         if s := segundos(m.groups()[1:5]):
             h.n.avisos.pon(s, m[1])
             return f"Se lo recuerdo en {dura(s)}."
-    if re.fullmatch(r"(quita|cancela|para|borra) (el|los|la|las) (temporizador(es)?|alarmas?|avisos?|recordatorios?)", t):
-        return "Quitado." if h.n.avisos.quita() else "No hay ninguno puesto."
+    if m := re.fullmatch(r"(?:quita|cancela|para|borra) (?:el|los|la|las) (temporizador(?:es)?|alarmas?|avisos?|recordatorios?)", t):
+        if m[1].startswith(("temp", "alarm")):
+            return "Quitado." if h.n.avisos.quita() else "No hay ninguno puesto."
+        if len(h.n.avisos.lista()) > 1:
+            return None                 # cuál de ellos: lo decide el modelo
+        return "Quitado." if h.n.avisos.quita(todos=True) else "No hay ninguno puesto."
     if re.fullmatch(r"(cuanto|que) (le )?(queda|falta|tiempo queda)( al| para el| del)? (temporizador|aviso)", t):
-        l = h.n.avisos.lista()
+        l = [a for a in h.n.avisos.lista() if a[1] and ("aviso" in t or not a[2])]
         return f"Quedan {dura(max(1, l[0][1] - time.time()))}." if l else "No hay ninguno puesto."
     if re.fullmatch(r"(aprende|memoriza|registra) mi voz|solo hazme caso a mi", t):
         return h.n.aprende_voz()
@@ -139,16 +144,18 @@ def intenta(texto, h):
         subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"], timeout=5)
         return "Silenciado."
     if re.fullmatch(r"(dime )?(que horas? (es|son)|la hora)", t):
-        return time.strftime("Son las %-H:%M.")
+        return time.strftime("Son las %-H:%M, señor.")
     if re.fullmatch(r"(dime )?(que (dia|fecha) es( hoy)?|que dia es hoy|la fecha)", t):
         l = time.localtime()
         return f"{DIAS[l.tm_wday].capitalize()}, {l.tm_mday} de {MESES[l.tm_mon - 1]} de {l.tm_year}."
     if re.fullmatch(r"(cuanta |como va la |que )?bateria( me)?( queda| tengo| hay)?", t):
         return _bateria()
     if m := re.match(r"(?:recuerda|acuerdate de|apunta|memoriza)(?: de)? que (.+)", t):
+        if re.search(r"\b(a las? \d+|a las? (una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)|manana|esta (tarde|noche)|dentro de|en \d+ (minutos?|horas?))\b", t):
+            return None             # quizá quiere un aviso: lo decide el modelo
         dato = original[re.search(r"\bque\b", original, re.I).end():].strip()
         h.usar("recordar", {"texto": dato[0].upper() + dato[1:]})
-        return "Lo recordaré."
+        return "Lo recordaré, señor."
     if m := re.match(r"olvi[dsz]a(?:te|lo)?(?: de)?(?: que| lo de)? (.+)", t):
         r = h.usar("olvidar", {"consulta": m[1]})[0]
         return "Olvidado." if r.startswith("Olvidado") else "Lo dejo como está." if r.startswith("No borrado") else "No tengo ningún recuerdo sobre eso."
