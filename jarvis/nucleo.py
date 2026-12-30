@@ -45,6 +45,8 @@ def es_no(t):
 
 CORTE = re.compile(r"\W*(?:(?:oye|hey|ey)\W+)?(?:jarvis\W+)?(para|parate|pares|stop|basta|espera|callate|calla|cancela|detente|dejalo|silencio|no)\b\W*")
 SOLO_CORTE = re.compile(r"\W*((jarvis|para|parate|stop|basta|espera|callate|calla|cancela|detente|dejalo|silencio|vale|ya)\b\W*)+")
+# «Para» suelto detiene lo de la pantalla; «calla» o «vale», no.
+FRENO = re.compile(r"\b(para|parate|stop|basta|espera|cancela|detente|dejalo)\b")
 ADIOS = re.compile(r"\W*(?:(?:vale|ok|no|muchas)\W+)*(adios|gracias|nada mas|eso es todo|ya esta|hasta luego|duermete|descansa)(\W+(jarvis|gracias))*\W*")
 
 
@@ -155,9 +157,11 @@ class Aviso:
 
 class Nucleo:
     actual, actuable, fusion, t_frase, t_mira = "", None, False, 0.0, 0.0
-    previa = ""
     pensando_frase = False          # hay una frase oída que aún no se ha entendido
     tareas = locucion = oido = quien = pronuncia = recetas = None
+    pantalla = relevo = claude = None
+    por_decidir = None              # la frase por la que un encargado está quieto, hasta saber qué quería
+    en_privado = False              # la orden en curso no puede salir del PC
     respondiendo = False                # la tarea ya está hecha: solo falta decirlo
     por_voz = 0.0                   # cuándo se oyó la orden en curso; 0 = no vino de la voz
     turno_pregunta = threading.Lock()       # una confirmación cada vez
@@ -165,8 +169,9 @@ class Nucleo:
     def __init__(self):
         self.cfg = cargar()
         if self.cfg["voz"]["voz_animos"]:
-            _local.SISTEMA += ENTONACION
-            _claude.SISTEMA += ENTONACION
+            for m in (_local, _claude):
+                m.SISTEMA += ENTONACION
+                m.COORDINADOR += ENTONACION
         self.interrumpir = self.cfg["voz"]["interrumpir"]
         self.micro_antes = None
         self.silenciado = SILENCIO.exists()     # sigue así aunque se reinicie
@@ -176,9 +181,10 @@ class Nucleo:
         self.confirmacion = None        # cola de la confirmación pendiente
         self.ov = Overlay(self.cfg["pantalla"]["panel"], self.boton)
         self.esc = Escritorio(self.cfg["pantalla"], self.ov, self.cancel)
+        self.pantalla = Escritorio(self.cfg["pantalla"], self.ov, threading.Event())      # las manos: del encargado al que le toque
         self.mem = Memoria(DATOS / "memoria.db", self.cfg["local"])
         os.chmod(DATOS / "memoria.db", 0o600)
-        self.h = Herramientas(self.cfg, self.esc, self.ov, self.mem, self.confirmar, self.cancel, self)
+        self.h = Herramientas(self.cfg, self.esc, self.ov, self.mem, self.confirmar, self.cancel, self, papel="coordinador")
         self.virtual = Virtual()
         self.nav = Navegador(self.cfg["fondo"], self.virtual)
         self.tareas = Tareas(self)
@@ -189,7 +195,8 @@ class Nucleo:
         self.local = Local(self.cfg["local"], self.h, self.mem, self.ov, self.cancel)
         self.nube = Nube(self.cfg["nube"], self.h, self.ov, self.cancel)
         self.permisos = {}              # token de cada Claude trabajando -> sus herramientas
-        self.claude = Claude(self.cfg["claude"], self.ov, self.cancel, self.h, self.permisos, habla=self.habla)
+        self.claude = Claude(self.cfg["claude"], self.ov, self.cancel, self.h, self.permisos, papel="coordinador", habla=self.habla)
+        self.tareas.recupera()
         self.abierta = False            # conversación en curso: no hace falta la palabra clave
         self.vence = 0.0
         self.pausa = 0.0                # hasta cuándo no escucha (lo usa `jarvis entrena`)
@@ -298,6 +305,8 @@ class Nucleo:
             self.reanuda()
         if self.ocupado or hay_voz or not self.frases.empty() or not self.cola.empty():
             return
+        if self.abierta and self.tareas and self.tareas.en_pantalla():
+            self.vence = time.time() + self.cfg["voz"]["conversacion_s"]       # para poder decirle «para»
         if self.a_medias:
             if time.time() > self.t_medias:     # no ha seguido: se atiende lo que hay
                 t, self.a_medias = self.a_medias, ""
@@ -490,9 +499,12 @@ class Nucleo:
             self.ov.log("oye", t)
             self.pon_pausa(True)        # se queda esperando a «sigue»
             return
+        hablaba = self.dudando or self.cortado or self.voz.hablando
         if self.dudando:                # ha dicho otra cosa: la respuesta a medias se deja
             self.dudando = False
             self.voz.calla()
+        if self.frena(t, hablaba):
+            return
         if self.ocupado and not (self.respondiendo and self.cortado):
             limpio = re.sub(r"[^\w\s]", "", normaliza(t)).strip()
             if self.tareas and re.fullmatch(rapidas.CONTROL, limpio):
@@ -551,12 +563,48 @@ class Nucleo:
         t = Dicho(t, otra)
         self.cola.put(("voz", self.t_frase, t) if self.t_frase else t)
 
+    def frena(self, t, hablaba):
+        """Parar o corregir lo que hace un encargado en la pantalla. False si la frase no va de eso."""
+        n, manos = normaliza(t), self.tareas.en_pantalla() if self.tareas else []
+        if SOLO_CORTE.fullmatch(n):
+            if not FRENO.search(n):
+                return False            # «calla», «vale»: solo la voz
+            if manos:
+                self.ov.log("oye", t)
+                self.tareas.para_pantalla()
+                if self.ocupado and not self.respondiendo:
+                    self.para()
+                else:
+                    self.voz.calla()
+                self.abre()
+                self.ov.log("hace", "Parado: " + ", ".join(x.titulo for x in manos))
+                return True
+            if not self.ocupado and not hablaba and self.tareas and self.tareas.activas():
+                self.ov.log("oye", t)
+                self.abre()
+                self.di(rapidas.intenta("para la tarea", self.h))      # si hay varias, pregunta cuál
+                return True
+            return False
+        if not manos or no_suelto(t) or corte(t) is None or re.fullmatch(rapidas.CONTROL, palabras(t)):
+            return False
+        # «No, en el otro campo», «para, mejor en Chrome»: se queda quieto y el coordinador decide a qué se refiere.
+        self.ov.log("oye", t)
+        if manos[0].privada:
+            self.tareas.corrige(manos[0], str(t))       # no sale del PC: ni siquiera pasa por el coordinador
+        else:
+            self.por_decidir = t
+            self.tareas.aguanta()
+            self.corrige(t)
+        self.abre()
+        return True
+
     @property
     def fin_voz(self):
         return self.voz.fin if not self.voz.hablando else time.time()
 
     def precarga(self):
         self.claude.precalienta()
+        self.prepara_relevo()
         if not self.nube.lista() and not self.claude.lista():       # con la nube activa no se gasta RAM en el modelo local
             threading.Thread(target=self.local.precarga, daemon=True).start()
 
@@ -570,7 +618,7 @@ class Nucleo:
         return "Escuchando"
 
     def para(self):
-        """Parada de emergencia. Se puede llamar desde cualquier hilo."""
+        """Corta lo que esté pensando o diciendo el coordinador; los encargos se paran aparte. Se puede llamar desde cualquier hilo."""
         self.a_medias, self.dudando = "", False
         self.cancel.set()
         while not self.cola.empty():
@@ -673,40 +721,108 @@ class Nucleo:
 
     def boton(self, cual):
         """Clic del usuario en el panel. No valen los clics que da el propio Jarvis."""
-        if time.time() - self.esc.t_clic > 1:
+        if time.time() - (self.pantalla or self.esc).t_clic > 1:
             self.atiende({"op": cual})
 
-    # ---- segundo plano ----
+    # ---- encargados ----
     def avisa(self, tarea, texto):
         """Una tarea ha terminado: se cuenta en cuanto no moleste."""
         self.cola.put(("aviso", tarea, texto))
 
-    def piensa_fondo(self, t, ov):
-        ctx = self.local.contexto(t.orden, charla=False)
-        hechos = []
-        t.claude = Claude(self.cfg["claude"], ov, t.cancel, t.h, self.permisos, fondo=True)
-        if t.claude.lista():
+    def prepara_relevo(self):
+        """Deja abierto el cerebro del próximo encargado de pantalla: así no espera a que arranque."""
+        if self.claude and self.claude.lista():
+            self.relevo = self.relevo or Claude(self.cfg["claude"], self.ov, threading.Event(), None, self.permisos)
+            self.relevo.precalienta()
+
+    def cerebro(self, t, ov):
+        c = None
+        if t.sitio == "pantalla":
+            c, self.relevo = self.relevo, None
+        c = c or Claude(self.cfg["claude"], ov, t.cancel, t.h, self.permisos, papel=t.sitio)
+        c.ov, c.cancel, c.h = ov, t.cancel, t.h
+        c.apunte = {"orden": t.orden, "titulo": t.titulo}
+        return c
+
+    def piensa_tarea(self, t, ov):
+        """Resuelve un encargo, o lo continúa si trae correcciones."""
+        local = t.local = Local(self.cfg["local"], t.h, self.mem, ov, t.cancel)
+        orden = t.orden
+        if t.correcciones:
+            orden += "\n[Después el usuario ha dicho, por orden: " + " / ".join(f"«{c}»" for c in t.correcciones) \
+                     + ". Lo último manda. Mira cómo está todo y sigue desde ahí.]"
+        vista = self.pantalla_previa(t.orden, t.h) if t.sitio == "pantalla" and not t.correcciones else ""
+        if t.privada:
+            return local.responder(orden, nota(t.hechos()) + vista)
+        if not t.claude:
+            t.claude = self.cerebro(t, ov)
+        t.claude.apunte["correcciones"] = t.correcciones
+        if t.claude.lista() or t.con_claude and t.claude.ejecutable():
+            def pide(nueva):
+                if nueva or not t.correcciones:
+                    return Claude.une(local.contexto(orden, charla=False)) + nota(t.hechos()) + vista
+                return "[Corrección del usuario a la tarea que estás haciendo. Mira cómo está todo y sigue desde ahí, sin repetir lo ya hecho.]\n" + "\n".join(nuevas)
+            nuevas, t.dadas = t.correcciones[t.dadas:], len(t.correcciones)
+            opus = t.opus or bool(t.claude.ultima and t.claude.ultima["opus"])      # si iba por Opus, sigue Opus
             try:
-                return t.claude.principal(ctx, opus=self.dificil(t.orden))
+                sesion, t.sesion = t.sesion, None
+                r = t.claude.principal(pide, opus=opus, sesion=sesion)
+                self.aprende_receta(t)
+                return r
             except NoDisponible as e:
-                hechos = e.hechos
                 ov.log("piensa", f"Claude no disponible ({e}). Sigo con la reserva.")
         if self.nube.lista():
+            ctx = local.contexto(orden, charla=False)
+            ctx[-1]["content"] += nota(t.hechos()) + vista
             try:
-                ctx[-1]["content"] += nota(hechos)
-                return Nube(self.cfg["nube"], t.h, ov, t.cancel).responder(ctx)
+                r = Nube(self.cfg["nube"], t.h, ov, t.cancel).responder(ctx)
+                self.aprende_receta(t)
+                return r
             except NoDisponible as e:
-                hechos += e.hechos
-        t.local = Local(self.cfg["local"], t.h, self.mem, ov, t.cancel)
-        return t.local.responder(t.orden, nota(hechos), charla=False)
+                ov.log("piensa", f"Nube no disponible ({e}). Sigo con el modelo local, más lento.")
+        r = local.responder(orden, nota(t.hechos()) + vista, charla=False)
+        self.aprende_receta(t)
+        return r
+
+    def aprende_receta(self, t):
+        """Solo si la frase salió entera en este encargo y a la primera."""
+        if self.recetas and t.sitio == "pantalla" and t.dicha and len(t.juntas) == 1 and not t.correcciones and not t.nuevas and not t.cancel.is_set():
+            self.recetas.apunta(t.dicha, t.h.diario)
+
+    def enseguida(self, orden, titulo, hace, dicho=""):
+        """Algo sencillo en la pantalla, sin modelo, cuando toque. Devuelve qué decir.
+        hace(herramientas): lo hace y devuelve qué ha salido mal, o lo que haya que contar."""
+        antes = self.tareas.en_pantalla()
+        t = self.tareas.lanza(orden, titulo, lambda t: hace(t.h) or "", sitio="pantalla", recogida=True, privada=self.en_privado)
+        self.h.lanzadas.append(t)
+        fin = time.time() + (0 if antes else 1.5)
+        while time.time() < fin and not t.acabada.wait(0.02):
+            if self.cancel.is_set():
+                raise Cancelado()
+        with t.lock:
+            if t.acabada.is_set():
+                return t.resultado or ("" if t.estado == "parada" else dicho)
+            t.recogida = False          # tarda: si hay algo que contar, avisará
+        return f"En cuanto termine con «{antes[0].titulo}», señor." if antes and not antes[0].privada else "Enseguida, señor." if antes else dicho
+
+    def sigue_receta(self, texto, pasos):
+        def hace(h):
+            bien, _ = self.recetas.sigue(pasos, h)
+            if bien:
+                return "Hecho, señor."
+            if h.cancel.is_set():
+                raise Cancelado()
+            self.recetas.olvida(texto)      # algo ha cambiado: se piensa de nuevo, sabiendo lo ya hecho
+            return self.piensa_tarea(h.tarea, h.ov)
+        return self.enseguida(texto, texto[:45], hace)
 
     def pon_musica(self, que):
         def hace(t):
-            r = t.h.usar("musica", {"accion": "pon", "consulta": que})[0]
+            r = t.h.usar("musica", {"accion": "pon", "consulta": que}, directa=True)[0]
             if r.startswith("Error"):
                 raise RuntimeError(r[7:])
             return ""                           # suena: no hace falta decir nada
-        self.tareas.lanza(f"Pon música: {que}", f"Música: {que}", hace)
+        self.tareas.lanza(f"Pon música: {que}", f"Música: {que}", hace, privada=self.en_privado)
         return f"Pongo {que}."
 
     def mira(self):
@@ -730,7 +846,7 @@ class Nucleo:
     def procesa(self, texto):
         otra = getattr(texto, "otra", "")
         self.ov.log("oye", texto + (f"  (o: {otra})" if otra else ""))
-        de_claude, hechos = False, []
+        de_claude = False
         p = palabras(texto)
         if SIN_INTERRUMPIR.fullmatch(p) or CON_INTERRUMPIR.fullmatch(p):
             v = bool(CON_INTERRUMPIR.fullmatch(p))
@@ -743,14 +859,31 @@ class Nucleo:
         m = PRIVADO.match(texto)
         if m:       # ni sale del PC ni se guarda: el historial sí viaja a la nube
             texto = texto[m.end():].strip()
-            return (rapidas.intenta(texto, self.h) or self.local.responder(texto)) if texto else "Dime qué hago en local."
+            if not texto:
+                return "Dime qué hago en local."
+            self.en_privado = True
+            try:
+                r = rapidas.intenta(texto, self.h)
+            finally:
+                self.en_privado = False
+            if r is not None:
+                return r
+            self.h.lanzadas.append(self.tareas.lanza(texto, "Encargo privado", sitio="pantalla", privada=True))
+            return ""
+        if SIGUE.fullmatch(p) and self.tareas and not self.tareas.en_pantalla() and (t := self.tareas.a_medias()):
+            self.h.lanzadas.append(self.tareas.retoma(t))
+            return "Sigo con ello, señor."
         c = self.cfg["claude"]
         m = c["activo"] and re.search(c["frase"], normaliza(texto))
         if m:
             # normaliza() conserva la longitud para texto NFC, así que el corte vale en el original
             tarea = (texto[:m.start()] + " " + texto[m.end():]).strip(" ,.:;¿?¡!") or "Ayúdame con lo que hay en pantalla."
-            r = self.claude.responder(lambda nueva: self.para_claude(tarea, nueva), opus=self.dificil(texto), texto=texto)
-            de_claude = not self.claude.fue_opus
+            if self.claude.lista():
+                r = self.piensa(tarea)
+                de_claude = self.claude.lista() and not self.claude.fue_opus
+            else:                       # no es el cerebro principal: se le encarga directamente a él
+                self.h.lanzadas.append(self.tareas.lanza(tarea, tarea[:45], sitio="pantalla", con_claude=True, opus=self.dificil(texto)))
+                r = "Se lo paso a Claude."
         else:
             if rapidas.intenta(texto, None):        # ¿lo sería? Sin hacerla todavía
                 self.asienta()
@@ -765,17 +898,10 @@ class Nucleo:
             if r is None and self.recetas and (pasos := self.recetas.busca(texto)):
                 self.asienta()
                 self.ov.estado("actuando", "Esto ya me lo sé")
-                bien, hechos = self.recetas.sigue(pasos, self.h)
-                if bien:
-                    r = "Hecho, señor."
-                else:
-                    self.recetas.olvida(texto)      # algo ha cambiado: se piensa de nuevo
+                r = self.sigue_receta(texto, pasos)
             if r is None:
-                self.h.diario = []
-                r = self.piensa(texto, hechos)
+                r = self.piensa(texto)
                 de_claude = self.claude.lista() and not self.claude.fue_opus
-                if r and self.recetas and not self.cancel.is_set():
-                    self.recetas.apunta(texto, self.h.diario)
         if r and self.pronuncia:
             r = self.pronuncia.aprende(r)
         if r:
@@ -792,24 +918,28 @@ class Nucleo:
     def para_claude(self, texto, nueva):
         """Una sesión nueva recibe el contexto entero; una abierta, solo lo que no ha visto."""
         if nueva:
-            return Claude.une(self.local.contexto(texto)) + self.pantalla_previa(texto)
+            return self.encargos() + Claude.une(self.local.contexto(texto))
         otros = "\n".join(f"{'Usuario' if r == 'usuario' else 'Jarvis'}: {t[:400]}" for _, r, t in self.mem.desde(self.claude.visto)[-8:])
-        return (f"[Mientras tanto:\n{otros}]\n\n" if otros else "") + self.local.contexto(texto, charla=False)[-1]["content"] + self.pantalla_previa(texto)
+        return self.encargos() + (f"[Mientras tanto:\n{otros}]\n\n" if otros else "") + self.local.contexto(texto, charla=False)[-1]["content"]
 
-    def pantalla_previa(self, texto):
+    def encargos(self):
+        """Qué está haciendo cada encargado, para contarlo o corregirlo."""
+        f = self.tareas.fichas() if self.tareas else ""
+        return f"[Encargos ahora mismo:\n{f or 'ninguno'}]\n\n"
+
+    def pantalla_previa(self, texto, h):
         """Si la orden va de lo que hay en pantalla, se envía ya leída."""
-        if not self.tareas or self.previa == texto or not DE_PANTALLA.search(normaliza(texto)):
+        if not DE_PANTALLA.search(normaliza(texto)):
             return ""
-        self.previa = texto
         try:
-            return "\n\n[Ya he hecho ver_pantalla:\n" + self.h.usar("ver_pantalla", {})[0][:5000] + "]"
+            return "\n\n[Ya he hecho ver_pantalla:\n" + h.usar("ver_pantalla", {})[0][:5000] + "]"
         except Cancelado:
             raise
         except Exception:
             return ""
 
     def piensa(self, texto, hechos=()):
-        hechos, self.previa = list(hechos), ""
+        hechos = list(hechos)
         if self.claude.lista():
             try:
                 return self.claude.principal(lambda nueva: self.para_claude(texto, nueva) + nota(hechos), opus=self.dificil(texto), texto=texto)
@@ -817,14 +947,14 @@ class Nucleo:
                 hechos += e.hechos
                 self.ov.log("piensa", f"Claude no disponible ({e}). Sigo con la reserva.")
         if not self.nube.lista():
-            return self.local.responder(texto, nota(hechos))
+            return self.local.responder(texto, nota(hechos) + "\n\n" + self.encargos())
         try:
             ctx = self.local.contexto(texto)
-            ctx[-1]["content"] += nota(hechos)
+            ctx[-1]["content"] = self.encargos() + ctx[-1]["content"] + nota(hechos)
             return self.nube.responder(ctx)
         except NoDisponible as e:
             self.ov.log("piensa", f"Nube no disponible ({e}). Sigo con el modelo local, más lento.")
-            return self.local.responder(texto, nota(hechos + e.hechos))
+            return self.local.responder(texto, nota(hechos + e.hechos) + "\n\n" + self.encargos())
 
     def vigila_avisos(self):
         arranque = time.time()
@@ -911,6 +1041,9 @@ class Nucleo:
                 if self.abierta:
                     self.abre()                 # empieza a contar el silencio
                 self.actual = ""
+                if self.tareas and (self.por_decidir is None or self.por_decidir is t):
+                    self.por_decidir = None
+                    self.tareas.suelta()        # ya ha decidido: lo que no haya cambiado, sigue
                 self.cortado = self.ocupado = False
                 self.claude.precalienta()
                 if respuesta:
@@ -922,14 +1055,16 @@ class Nucleo:
             while self.oido and (self.oido.seg.segundos or self.pensando_frase):       # que acabe de hablar
                 if self.cancel.wait(0.05):
                     break
-            if not repetido:
-                self.mem.turno(f"[tarea en segundo plano] {tarea.orden}", texto or "Hecho.")
+            if not repetido and not getattr(tarea, "privada", False):
+                self.mem.turno(f"[encargo] {tarea.orden}", sin_animo(texto) or "Hecho.")
             self.di(texto)
             if texto and not repetido and self.cortado and self.voz.fin - self.voz.desde < 1.5:
                 self.cola.put(("aviso", tarea, texto, True))        # no ha llegado a oírse
         except Exception as e:
             print("aviso:", repr(e), file=sys.stderr, flush=True)
         finally:
+            if self.oido and not self.silenciado and sin_animo(texto or "").rstrip().endswith("?"):
+                self.abierta = True             # pregunta algo: puede contestar sin decir el nombre
             if self.abierta:
                 self.abre()
             else:
@@ -954,7 +1089,9 @@ class Nucleo:
         from .voz import volumen_micro
         self.para()
         self.tareas.para_todas()
-        self.claude.cierra()
+        for c in [self.claude, self.relevo, *(t.claude for t in self.tareas.lista)]:
+            if c:
+                c.cierra()
         for f in (lambda: self.nav.ctx and self.nav.corre(self.nav.cierra(), limite=4), self.virtual.cierra, lambda: self.eco and self.eco.quita(),
                   lambda: self.micro_antes and volumen_micro(self.micro_antes)):
             try:
@@ -1017,7 +1154,8 @@ class Nucleo:
         if op == "navegador":
             return {"texto": self.nav.presta(m.get("texto") or "https://accounts.google.com", dict(os.environ))}
         if op == "herramientas":
-            h = Herramientas(self.cfg, None, None, None, None, None, self, bool(m.get("fondo")))
+            papel = m.get("papel", "coordinador")
+            h = Herramientas(self.cfg, None, None, None, None, None, self, papel != "coordinador", papel)
             return {"herramientas": [{"name": k, "description": d, "inputSchema": p} for k, (d, p, _) in h.lista("claude").items()]}
         if op == "usar":
             h = self.permisos.get(m.get("token"))

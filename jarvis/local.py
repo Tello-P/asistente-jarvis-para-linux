@@ -20,6 +20,15 @@ SISTEMA = """Eres Jarvis, el asistente personal del usuario en su PC con Arch Li
 - Si la tarea te supera, dilo y sugiere repetirla diciendo «pregunta a Claude».
 - Tu respuesta final se lee en voz alta: una o dos frases, sin markdown, ni listas, ni emojis.""" + CARACTER
 
+COORDINADOR = """Eres Jarvis, el asistente personal del usuario en su PC. Hablas español de España.
+- Hablas con el usuario y repartes el trabajo. Tú no haces nada en el PC: lo hacen otros Jarvis.
+- en_pantalla: lo que se hace o se mira en su pantalla, con sus programas, ratón y teclado. segundo_plano: lo que no necesita verse (archivos, internet, música).
+- El encargado no ha oído la charla: dale el encargo entero. Nunca digas que algo está hecho si solo lo has encargado.
+- Si el usuario corrige o contesta algo de un encargo, corregir_tarea con su número. Si quiere pararlo, parar_tarea.
+- Si pregunta cómo va, contesta con la lista de encargos que tienes delante.
+- Saludos y charla: contesta sin herramientas. «recordar» es solo para datos personales duraderos.
+- Tu respuesta final se lee en voz alta: una o dos frases, sin markdown, ni listas, ni emojis.""" + CARACTER
+
 RECIENTE = 1200         # segundos: más atrás ya es otra conversación
 
 
@@ -27,9 +36,14 @@ class Local:
     def __init__(self, cfg, h, mem, ov, cancel):
         self.cfg, self.h, self.mem, self.ov, self.cancel = cfg, h, mem, ov, cancel
         self.con = None
+        self.coordina = getattr(h, "papel", "") == "coordinador"
         self.tools = [{"type": "function", "function": {"name": k, "description": d, "parameters": p}}
                       for k, (d, p, _) in h.lista().items()]
         self.metricas = {}
+
+    @property
+    def sistema(self):
+        return COORDINADOR if self.coordina else SISTEMA
 
     def corta(self):
         """Aborta la petición en curso desde otro hilo (Ollama deja de generar)."""
@@ -57,7 +71,7 @@ class Local:
             with urllib.request.urlopen(self.cfg["url"] + "/api/ps", timeout=5) as r:
                 if any(m["name"].removesuffix(":latest") == self.cfg["modelo"] for m in json.load(r)["models"]):
                     return
-            c = self.cuerpo([{"role": "system", "content": SISTEMA}, {"role": "user", "content": "Hola"}], stream=False)
+            c = self.cuerpo([{"role": "system", "content": self.sistema}, {"role": "user", "content": "Hola"}], stream=False)
             c["options"]["num_predict"] = 1
             u = urllib.parse.urlparse(self.cfg["url"])
             con = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=300)
@@ -98,7 +112,7 @@ class Local:
         """Ficha del usuario + historial reciente + recuerdos relevantes. Lo variable va al
         final para que Ollama reutilice la caché del prompt."""
         ult = self.mem.ultimos(4, RECIENTE) if charla else []
-        msgs = [{"role": "system", "content": SISTEMA}]
+        msgs = [{"role": "system", "content": self.sistema}]
         msgs += [{"role": "user" if r == "usuario" else "assistant", "content": t[:300 if n < len(ult) - 2 else 1200]}
                  for n, (_, r, t) in enumerate(ult)]
         ficha = self.mem.ficha()
@@ -118,7 +132,7 @@ class Local:
 
     def ventana(self):
         e = getattr(self.h, "esc", None)
-        if not e or getattr(self.h, "tarea", None) or not self.h.cfg["pantalla"]["contexto_ventana"]:
+        if not e or getattr(self.h, "papel", "") == "fondo" or not self.h.cfg["pantalla"]["contexto_ventana"]:
             return ""
         v = e.activa()
         return v["titulo"][:100] if v else ""

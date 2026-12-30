@@ -10,6 +10,7 @@ import numpy as np
 
 from jarvis import papelera, rapidas
 from jarvis.avisos import Avisos
+from jarvis.herramientas import Herramientas
 from jarvis.recetas import Recetas
 from tests.test_fondo import espera, n  # noqa: F401
 
@@ -236,17 +237,17 @@ def test_ordenes_instantaneas_esperan_a_que_termine(n):
     assert rapidas.intenta("sube el volumen", None) and not rapidas.intenta("¿qué hora es?", None)
 
 
-def test_va_a_una_ventana_abierta(n):
+def test_va_a_una_ventana_abierta(n, monkeypatch):
     arbol = {"nodes": [{"id": 5, "window": 1, "name": "Correo - Mozilla Firefox", "window_properties": {"class": "firefox"}}]}
     enviado = []
-    n.h._i3msg = lambda *a: json.dumps(arbol) if "get_tree" in a else enviado.append(a[-1]) or ""
+    monkeypatch.setattr(Herramientas, "_i3msg", lambda h, *a: json.dumps(arbol) if "get_tree" in a else enviado.append(a[-1]) or "")
     assert rapidas.intenta("ve a Firefox", n.h) == "Aquí está." and enviado == ["[con_id=5] focus"]
     assert rapidas.intenta("ve a la cocina", n.h) is None
 
 
 def test_pantalla_por_adelantado(n):
     ventana(n, ("botón", "Guardar"), ("botón", "A"), ("botón", "B"))
-    assert "Guardar" in n.pantalla_previa("Pulsa el botón guardar") and not n.pantalla_previa("¿Quién pintó el Guernica?")
+    assert "Guardar" in n.pantalla_previa("Pulsa el botón guardar", n.h) and not n.pantalla_previa("¿Quién pintó el Guernica?", n.h)
 
 
 def test_ruido_del_transcriptor():

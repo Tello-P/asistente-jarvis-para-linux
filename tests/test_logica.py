@@ -88,11 +88,12 @@ def test_memoria_sin_embeddings(tmp_path):
 class H:
     def __init__(self):
         self.usos, self.ov = [], type("O", (), {"log": lambda *a: None})()
+        self.n = type("N", (), {"enseguida": lambda _, orden, titulo, hace, dicho="": hace(self) or dicho})()
 
     def busca_app(self, n):
         return ("firefox", 1.0) if n == "firefox" else ("x", 0.3)
 
-    def usar(self, n, a):
+    def usar(self, n, a, directa=False):
         self.usos.append((n, a))
         return "ok", None
 

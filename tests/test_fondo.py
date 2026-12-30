@@ -92,7 +92,12 @@ def test_boton_ignora_los_clics_de_jarvis(n):
 
 def test_herramientas_segun_donde_trabaja(n):
     fondo = Herramientas(n.cfg, None, n.ov, n.mem, None, n.cancel, n, S())
-    assert "segundo_plano" in n.h.lista("claude") and "progreso" not in n.h.lista("claude") and "pasar_a_opus" in n.h.lista("claude")
+    pantalla = Herramientas(n.cfg, None, n.ov, n.mem, None, n.cancel, n, S(sitio="pantalla"))
+    coordina = Herramientas(n.cfg, None, n.ov, n.mem, None, n.cancel, n, papel="coordinador")
+    assert {"en_pantalla", "segundo_plano", "corregir_tarea", "parar_tarea", "pasar_a_opus"} <= set(coordina.lista("claude"))
+    assert not {"clic", "escribir", "tecla", "comando", "abrir", "ver_pantalla", "web_abrir", "musica", "progreso"} & set(coordina.lista("claude"))
+    assert "no existe" in coordina.usar("comando", {"cmd": "true"}, claude=True)[0]
+    assert {"clic", "comando", "progreso"} <= set(pantalla.lista(True)) and "en_pantalla" not in pantalla.lista(True)
     assert "progreso" in fondo.lista(True) and "segundo_plano" not in fondo.lista(True) and "pasar_a_opus" not in fondo.lista(True)
 
 

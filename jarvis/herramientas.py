@@ -3,6 +3,7 @@ de confirmación y se ven en pantalla."""
 import base64
 import difflib
 import io
+import json
 import os
 import re
 import shlex
@@ -98,7 +99,10 @@ def _esquemas():
         "web_rellenar": ("Rellena varios campos de la página y, si quieres, pulsa un botón al final.", m(campos={"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "texto": {"type": "string"}}, "required": ["id", "texto"]}}, pulsar=_n("número del botón final", opcional=True)), False),
         "web_descargar": ("Descarga archivos con la sesión de la página: una url, o todos los enlaces que contengan el filtro.", m(url=_s("dirección de un archivo", opcional=True), filtro=_s("p. ej. .pdf", opcional=True), carpeta=_s("subcarpeta dentro de Descargas", opcional=True)), False),
         "musica": ("Música en YouTube Music, sin molestar.", m(accion=_s("qué hacer", enum=["pon", "pausa", "sigue", "siguiente", "anterior", "cierra"]), consulta=_s("canción, artista o lista; solo con pon", opcional=True)), False),
-        "segundo_plano": ("Encarga una tarea a otro Jarvis que trabaja sin molestar al usuario. No sabe nada de esta charla: dale todos los datos.", m(tarea=_s("encargo completo"), titulo=_s("3-5 palabras")), False),
+        "en_pantalla": ("Encarga a otro Jarvis algo que se hace o se mira en la pantalla del usuario, con sus programas y ventanas, su ratón y su teclado. Van de una en una: si hay otra en marcha, espera turno. No sabe nada de esta charla: dale todos los datos.", m(tarea=_s("encargo completo"), titulo=_s("3-5 palabras")), False),
+        "segundo_plano": ("Encarga a otro Jarvis algo que no necesita verse: trabaja en su propia pantalla y navegador, a la vez que lo demás y sin molestar al usuario. No sabe nada de esta charla: dale todos los datos.", m(tarea=_s("encargo completo"), titulo=_s("3-5 palabras")), False),
+        "corregir_tarea": ("Cambia, corrige o completa un encargo, o contesta a lo que preguntó. Si está en marcha, lo corta y sigue desde donde iba con lo nuevo; si ya acabó o se paró, lo retoma.", m(id=_n("número del encargo"), texto=_s("qué cambia, con todos los datos")), False),
+        "parar_tarea": ("Para un encargo.", m(id=_n("número del encargo; 0 = todos")), False),
         "progreso": ("Informa de cómo va la tarea.", m(texto=_s("qué estás haciendo"), hecho=_n("cuántos llevas", opcional=True), total=_n("de cuántos", opcional=True)), False),
         "pasar_a_opus": ("Pasa la tarea a un modelo más capaz. Solo si de verdad hace falta.", m(), False),
         "buscar_memoria": ("Busca en recuerdos y conversaciones pasadas.", m(consulta=_s("qué buscar")), False),
@@ -106,21 +110,29 @@ def _esquemas():
 
 
 ESQUEMAS = _esquemas()
-SOLO_FRENTE, SOLO_FONDO, SOLO_CLAUDE = {"segundo_plano"}, {"progreso"}, {"pasar_a_opus"}
+# Quien habla con el usuario solo encarga y recuerda; las manos las tienen los encargados.
+ENCARGAR = {"en_pantalla", "segundo_plano", "corregir_tarea", "parar_tarea"}
+DEL_COORDINADOR = ENCARGAR | {"recordar", "olvidar", "avisar", "avisos", "quitar_aviso", "buscar_memoria", "pasar_a_opus"}
+SOLO_CLAUDE = {"pasar_a_opus"}
 SIN_EFECTO = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "web_leer", "progreso", "pasar_a_opus", "esperar", "avisos"}
 PANTALLA = {"ver_pantalla", "pasos", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3", "esperar"}
 CON_VISTA = {"clic", "escribir", "pasos", "abrir"}      # devuelven también cómo queda la ventana
 VISUALES = {"pasos", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "i3"}
 
 
+# Comandos que abren o mueven ventanas: desde el segundo plano, solo en la pantalla virtual.
+TOCA_VENTANAS = re.compile(r"\b(xdotool|ydotool|xte|wmctrl|xdg-open|gtk-launch|gio (open|launch)|i3-msg|i3)\b")
 SOLO_ESPERA = re.compile(r"\s*sleep\s+(\d+(?:\.\d+)?)([sm]?)\s*;?\s*$")
 MINIMO = 10             # bloques de 8x8 que tienen que cambiar para que cuente
 
 
 class Herramientas:
-    def __init__(self, cfg, esc, ov, mem, confirmar, cancel, nucleo=None, tarea=None):
-        """tarea: la que las usa en segundo plano; None = en primer plano, sobre la pantalla del usuario."""
+    def __init__(self, cfg, esc, ov, mem, confirmar, cancel, nucleo=None, tarea=None, papel=None):
+        """papel: "coordinador" (habla y encarga), "pantalla" (la del usuario) o "fondo" (la virtual).
+        tarea: el encargo que las usa; de él sale el papel si no se dice."""
         self.n, self.tarea = nucleo, tarea
+        self.papel = papel or (getattr(tarea, "sitio", "fondo") if tarea else "pantalla")
+        self.vuelta = 0                 # cambia al corregir: lo pedido antes ya no vale
         self.pag = None                 # pestaña del navegador de Jarvis
         self.env = None                 # entorno de la pantalla virtual
         self.lanzadas = []              # tareas de fondo que ha encargado esta orden
@@ -138,19 +150,39 @@ class Herramientas:
         self.proc = None
 
     def lista(self, claude=False):
-        fuera = SOLO_FRENTE if self.tarea else SOLO_FONDO
+        fuera = set(ESQUEMAS) - DEL_COORDINADOR if self.papel == "coordinador" else set(ENCARGAR)
+        if not self.tarea:
+            fuera = fuera | {"progreso"}
         if not self.n:
-            fuera = fuera | {k for k in ESQUEMAS if k.startswith("web_")} | {"musica", "segundo_plano"}
+            fuera = fuera | {k for k in ESQUEMAS if k.startswith("web_")} | {"musica"}
         if claude != "claude":
             fuera = fuera | SOLO_CLAUDE
         return {k: v for k, v in ESQUEMAS.items() if (claude or not v[2]) and k not in fuera}
 
-    def usar(self, nombre, args, claude=False, nube=False):
-        """Ejecuta y devuelve (texto, imagen_base64 | None). Los fallos vuelven como texto."""
-        if nombre not in self.lista("claude" if claude else nube):
-            return f"Error: no existe la herramienta {nombre}", None
+    def aguanta(self):
+        """Quieto mientras el usuario dice qué quiere cambiar; sale si le paran."""
+        while self.tarea and getattr(self.tarea, "quieta", None) and self.tarea.quieta.is_set():
+            if self.cancel.wait(0.05):
+                raise Cancelado()
+
+    def nueva_vuelta(self):
+        """Espera a que acabe la acción a medias e invalida las que estuvieran pedidas."""
         with self.lock:
-            if self.cancel.is_set():
+            self.vuelta += 1
+
+    def hechos(self):
+        """Lo que ya ha cambiado algo, para no repetirlo."""
+        return [f"{k} {json.dumps(a, ensure_ascii=False)[:200]}" for k, a in self.diario if k not in SIN_EFECTO][-25:]
+
+    def usar(self, nombre, args, claude=False, nube=False, directa=False):
+        """Ejecuta y devuelve (texto, imagen_base64 | None). Los fallos vuelven como texto.
+        directa: la pide el propio programa, no un modelo."""
+        if not directa and nombre not in self.lista("claude" if claude else nube):
+            return f"Error: no existe la herramienta {nombre}", None
+        vuelta = self.vuelta
+        with self.lock:
+            self.aguanta()
+            if self.cancel.is_set() or vuelta != self.vuelta:
                 raise Cancelado()
             args = dict(args or {})
             motivo = str(args.pop("motivo", "") or "")
@@ -163,7 +195,7 @@ class Herramientas:
                     self.inquieto = None
             self.ve = claude or nube
             try:
-                if self.tarea and nombre in PANTALLA:
+                if self.papel == "fondo" and (nombre in PANTALLA or nombre == "comando" and TOCA_VENTANAS.search(str(args.get("cmd", "")))):
                     self._usa_virtual()
                 r = getattr(self, "_" + nombre)(**args)
             except Cancelado:
@@ -376,6 +408,9 @@ class Herramientas:
         self.ov("marca", rect=e["rect"], texto=nombre)
         if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}»"):
             return self.NO
+        act = self.esc.activa()             # el permiso puede tardar
+        if (act and act["id"]) != self.ventana_els:
+            return "Error: la ventana activa ha cambiado; usa ver_pantalla otra vez"
         self.ov("marca", rect=e["rect"], texto=nombre)
         self.ov.log("hace", f"Clic en «{nombre}»")
         x, y, w, h = e["rect"]
@@ -452,6 +487,7 @@ class Herramientas:
             accion = p.pop("accion", "")
             if accion not in ("clic", "escribir", "tecla"):
                 return f"Error en el paso {n}: acción desconocida"
+            self.aguanta()
             if self.cancel.is_set():
                 raise Cancelado()
             try:
@@ -546,7 +582,6 @@ class Herramientas:
         return (r.stdout + r.stderr).strip()
 
     def _ventanas(self):
-        import json
         res = []
 
         def baja(n, ws):
@@ -646,9 +681,8 @@ class Herramientas:
         return "\n".join(f"- {f[0]} [{time.strftime('%d/%m/%Y', time.localtime(f[4]))}, {f[2] or 'recuerdo'}] {f[3][:300]}" for f in r) or "Nada"
 
     # ---- órdenes rápidas ----
-    def enfoca(self, nombre):
-        """Va a la ventana que se llame así. False si no hay o no está claro."""
-        import json
+    def busca_ventana(self, nombre):
+        """Identificador de la primera ventana que se llame así, o None."""
         n, vistas = politica.normaliza(nombre), []
 
         def baja(x):
@@ -661,12 +695,12 @@ class Herramientas:
         try:
             baja(json.loads(self._i3msg("-t", "get_tree")))
         except ValueError:
-            return False
-        if not vistas:
-            return False
-        self._i3msg("--", f"[con_id={vistas[0]['id']}] focus")
+            return None
+        return vistas[0]["id"] if vistas else None
+
+    def enfoca(self, id, nombre):
+        self._i3msg("--", f"[con_id={id}] focus")
         self.ov.log("hace", f"Voy a {nombre}")
-        return True
 
     def abre_ultimo(self):
         from .navegador import carpeta_descargas
@@ -782,9 +816,39 @@ class Herramientas:
         return self._web(self.n.nav.mando(accion), limite=20) or "Error: no hay música puesta"
 
     # ---- tareas ----
+    def _encarga(self, tarea, titulo, sitio):
+        antes = self.n.tareas.en_pantalla() if sitio == "pantalla" else []
+        t = self.n.tareas.lanza(tarea, titulo, sitio=sitio, dicha=self.n.actual, juntas=self.lanzadas,
+                                opus=self.n.dificil(f"{self.n.actual} {tarea}"))
+        self.lanzadas.append(t)
+        return (f"Encargado con el número {t.id}. " + (f"Espera turno detrás de {len(antes)}. " if antes else "")
+                + "Aún NO está hecho. Díselo al usuario en pocas palabras; el resultado se le dirá solo al terminar.")
+
+    def _en_pantalla(self, tarea, titulo):
+        return self._encarga(tarea, titulo, "pantalla")
+
     def _segundo_plano(self, tarea, titulo):
-        self.lanzadas.append(self.n.tareas.lanza(tarea, titulo))
-        return "Encargado. Díselo al usuario en una frase corta; él recibirá un aviso al terminar."
+        return self._encarga(tarea, titulo, "fondo")
+
+    def _corregir_tarea(self, id, texto):
+        t = self.n.tareas.numero(int(id))
+        if not t:
+            return "Error: no hay ningún encargo con ese número"
+        nueva = self.n.tareas.corrige(t, texto)
+        if nueva is t:
+            return "Corregido: sigue desde donde iba, con el cambio."
+        self.lanzadas.append(nueva)
+        return f"Ya no estaba en marcha: la retoma el encargo {nueva.id}. El resultado se dirá solo al terminar."
+
+    def _parar_tarea(self, id):
+        ts = self.n.tareas
+        if int(id) == 0:
+            return f"Parados: {ts.para_todas()}"
+        t = ts.numero(int(id))
+        if not t or not t.activa:
+            return "Error: ese encargo no está en marcha"
+        ts.para(t)
+        return f"Parado «{t.titulo}»"
 
     def _progreso(self, texto, hecho=0, total=0):
         self.tarea.texto, self.tarea.hecho, self.tarea.total = texto[:80], int(hecho), int(total)

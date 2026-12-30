@@ -364,11 +364,15 @@ class App:
         return True
 
     def tic(self):
-        if self.visible and self.trabaja and not self.oculto:
+        if self.con_halo():
             self.halo.seguir()
         if not self.oculto:
             self.panel.desliza()
         return True
+
+    def con_halo(self):
+        """El cursor se señala mientras Jarvis pueda moverlo, aunque esté hablando de otra cosa."""
+        return not self.oculto and (self.visible and self.trabaja or any(t.get("raton") for t in self.panel.tareas))
 
     def encima(self):
         for v in (self.marca, self.halo, self.panel):
@@ -385,7 +389,7 @@ class App:
             p.show()
         else:
             p.hide()
-        if self.visible and self.trabaja and not self.oculto:
+        if self.con_halo():
             self.halo.seguir()
             self.halo.show()
             self.halo.queue_draw()

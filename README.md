@@ -41,14 +41,16 @@ No arranca con la sesión. Si lo quieres así, quita la `#` de la línea `exec` 
 | «avísame en 10 minutos» | temporizador |
 | «recuérdame a las seis que…» | te avisa en voz alta; si estaba apagado, al encenderse |
 | «calla» / «sigue» | pausa la voz y la reanuda donde iba |
-| «para», «espera», «no, en el otro campo» | se detiene y hace la corrección |
+| «para», «espera» | suelta el ratón y quita lo que esperaba turno en pantalla. Lo de segundo plano sigue |
+| «no, en el otro campo» | se queda quieto, y sigue con la corrección sin repetir lo hecho |
 | «sigue», «continúa con…» (tras pararlo) | retoma la última tarea donde la dejó, sin empezar de nuevo |
 | «gracias», «eso es todo» | cierra el micro |
 | «deshaz lo último» | recupera lo que Jarvis borró o tira lo que descargó |
 | «aprende mi voz» / «olvida mi voz» | solo te hace caso a ti («para» lo atiende de cualquiera) |
 | «… en segundo plano», «… mientras sigo con esto» | trabaja en su propia pantalla y navegador, sin tocar tu ratón, y avisa al acabar |
 | «pon la canción…», «pausa la música», «siguiente canción» | YouTube Music de fondo |
-| «¿cómo va?», «para la descarga», «enséñame qué haces» | control de las tareas de fondo |
+| «¿cómo va?», «¿qué estás haciendo?», «¿cómo va lo de la descarga?» | te cuenta qué hace cada encargado |
+| «para la descarga», «para todo», «enséñame qué haces» | control de los encargos; lo último enseña su pantalla virtual |
 | «usa Opus…», «piénsalo bien» | lo resuelve Opus; Sonnet también se lo pasa si se le resiste |
 | «modo charla» / «quita el modo charla» | igual que `$mod+F8` |
 | «apágate» | cierra Jarvis, no el PC |
@@ -64,6 +66,20 @@ Tras responder, el micro sigue abierto 30 s para que contestes sin repetir su no
 **Esperas.** Cuando algo tarda en pantalla, Jarvis la vigila cinco veces por segundo y sigue en cuanto cambia, sin esperar un tiempo fijo.
 
 **Recetas.** Si una orden se resuelve dos veces con los mismos pasos en pantalla, a la tercera la repite sin pensar. Si algo ha cambiado, vuelve a pensarla. «Olvida cómo se hace…» la borra.
+
+## Quién hace qué
+
+El Jarvis con el que hablas es el **coordinador**: no toca nada, reparte. Cada cosa la hace otro Jarvis, un **encargado**, y mientras tanto puedes seguir hablando, pedir más cosas o preguntar cómo va.
+
+| | Dónde trabaja | Cuántos a la vez |
+|---|---|---|
+| En pantalla | en tu escritorio, con tu ratón y tu teclado | uno; los demás esperan turno, por orden |
+| Segundo plano | en su pantalla virtual y su navegador | hasta `a_la_vez` (3) |
+
+- Lo instantáneo que toca la pantalla («abre Firefox», «escritorio 3») también espera turno si hay un encargado usándola. El volumen, la hora o los avisos, no.
+- Si agarras el ratón mientras lo mueve, te lo deja y vacía la cola de pantalla.
+- `$mod+F12` lo para todo, también el segundo plano.
+- Lo que digas «en local» lo hace un encargado solo con el modelo local; el coordinador no ve de qué va.
 
 ## Segundo plano
 
@@ -128,7 +144,7 @@ Para la segunda, exporta esas dos variables en el lanzador `~/.local/bin/jarvis`
 ## Desarrollo
 
 ```bash
-PYTHONPATH=. python -m pytest tests
+PYTHONPATH=. python -m pytest tests          # con pytest-xdist, añade «-n 6»
 ```
 
 | Archivo | |
@@ -137,7 +153,8 @@ PYTHONPATH=. python -m pytest tests
 | `voz.py` | micro, palabra clave, transcripción y habla |
 | `claude.py`, `nube.py`, `local.py` | los tres cerebros |
 | `rapidas.py`, `recetas.py` | órdenes sin modelo |
-| `tareas.py`, `virtual.py`, `navegador.py` | segundo plano |
+| `tareas.py` | los encargos: turnos, parar, corregir y retomar |
+| `virtual.py`, `navegador.py` | segundo plano |
 | `herramientas.py`, `escritorio.py` | lo que sabe hacer en el PC |
 | `politica.py` | qué necesita permiso |
 | `config.py` | valores por defecto y carácter |

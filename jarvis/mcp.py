@@ -14,7 +14,7 @@ def atiende(m):
     if met == "ping":
         return {}
     if met == "tools/list":
-        return {"tools": pide({"op": "herramientas", "fondo": bool(os.environ.get("JARVIS_FONDO"))})["herramientas"]}
+        return {"tools": pide({"op": "herramientas", "papel": os.environ.get("JARVIS_PAPEL", "coordinador")})["herramientas"]}
     if met == "tools/call":
         r = pide({"op": "usar", "token": os.environ.get("JARVIS_TOKEN"), "nombre": m["params"]["name"],
                   "args": m["params"].get("arguments", {})}, espera=3700)
