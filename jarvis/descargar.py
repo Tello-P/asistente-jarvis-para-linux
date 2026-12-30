@@ -1,8 +1,10 @@
 """Descarga los modelos de voz a ~/.local/share/jarvis (repetible)."""
+import hashlib
 import sys
 import time
 
 from .config import DATOS, cargar
+from .quien import SUMA
 
 
 def intenta(nombre, f):
@@ -38,7 +40,25 @@ def main():
         from faster_whisper import download_model
         download_model(v["whisper"], cache_dir=str(DATOS / "whisper"))
 
+    def quien():
+        import requests
+        from .quien import MODELO, URL
+        if not MODELO.exists():
+            MODELO.parent.mkdir(exist_ok=True)
+            d = requests.get(URL, timeout=120)
+            d.raise_for_status()
+            if hashlib.sha256(d.content).hexdigest() != SUMA:
+                raise RuntimeError("el archivo no es el esperado")
+            MODELO.write_bytes(d.content)
+
+    def pocket():
+        from .voz import Pocket
+        Pocket(v)
+
     intenta("palabra clave", wake)
+    intenta("reconocer quién habla", quien)
+    if v["motor"] == "pocket":
+        intenta("voz natural (Pocket TTS)", pocket)
     intenta("voz", piper)
     def parakeet():
         import onnx_asr

@@ -1,0 +1,18 @@
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q numpy==2.5.5 pillow==13.0.0 mss==10.2.0 python-xlib==0.33 requests==2.34.2 num2words==0.5.14 pytest pytest-timeout
+      - run: python -m pytest -q --timeout 30 tests
+      - run: bash -n instalar.sh && bash -n desinstalar.sh

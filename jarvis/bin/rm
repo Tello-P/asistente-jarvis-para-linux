@@ -1,0 +1,3 @@
+#!/bin/sh
+# El rm de Jarvis: a la papelera, para poder deshacer.
+exec "${JARVIS_PYTHON:-/usr/bin/python3}" -I "$(dirname "$(readlink -f "$0")")/../papelera.py" "$@"

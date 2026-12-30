@@ -20,7 +20,7 @@ def di(ok, que, arreglo=""):
 def main():
     cfg = cargar()
     print("Programas")
-    for b in ("xdotool", "tesseract", "i3-msg", "parec", "pacat", "pactl", "gtk-launch", "xdg-open", "zenity", "Xvfb", "xauth"):
+    for b in ("xdotool", "tesseract", "i3-msg", "parec", "pacat", "pactl", "gtk-launch", "xdg-open", "zenity", "Xvfb", "xauth", "ffmpeg"):
         di(shutil.which(b) is not None, b, "vuelve a ejecutar instalar.sh")
     di(bool(os.environ.get("DISPLAY")), "DISPLAY", "ejecútalo dentro de i3")
     r = subprocess.run([os.environ.get("JARVIS_PY_SISTEMA", "/usr/bin/python3"), "-c",
@@ -39,10 +39,13 @@ def main():
             v, tr = Voz(cfg["voz"]), Transcriptor(cfg["voz"])
             di(True, f"modelos cargados en {time.time() - t:.1f} s")
             t = time.time()
-            cs = list(v.v.synthesize("Abre el navegador y busca el tiempo en Madrid."))
-            print(f"        hablar: {time.time() - t:.1f} s")
-            a = np.concatenate([c.audio_float_array for c in cs])
-            hz = cs[0].sample_rate
+            cs, primero = [], 0
+            for c in v.v("Abre el navegador y busca el tiempo en Madrid."):
+                primero = primero or time.time() - t
+                cs.append(c)
+            print(f"        voz {type(v.v).__name__}: empieza en {primero:.2f} s, frase entera en {time.time() - t:.1f} s")
+            a = np.frombuffer(b"".join(cs), np.int16).astype(np.float32) / 32768
+            hz = v.v.hz
             a = np.interp(np.arange(0, len(a), hz / 16000), np.arange(len(a)), a).astype(np.float32)
             t = time.time()
             txt = tr(a)

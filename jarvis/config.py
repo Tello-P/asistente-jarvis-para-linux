@@ -17,8 +17,16 @@ DEFECTO = {
         "umbral_es": 0.6,       # la cancelación de eco baja algo la puntuación
         "oido": "parakeet",     # "parakeet" (rápido y preciso) o "whisper"
         "whisper": "small",     # tiny / base / small / medium
+        "dormir_min": 20,       # minutos sin usarse para soltar la memoria del transcriptor; 0 = nunca
+        "motor": "pocket",      # voz de Jarvis: "pocket" (natural) o "piper" (ligera; también es la reserva)
+        "pocket": "charles",    # charles, paul, george, peter_yearsley, stuart_bell, javert, michael...
+        "velocidad": 1.25,
+        "tono": 5,              # semitonos: más = más agudo
+        "expresividad": 1.0,    # 0.7 = más formal; por encima de 1.1 se come palabras
         "piper": "es_ES-davefx-medium",
-        "pausa_s": 0.6,         # con esta pausa empieza ya, si la frase suena completa
+        "solo_mi_voz": 0.45,    # parecido que se exige si le has enseñado tu voz («aprende mi voz»)
+        "adelanta_s": 0.3,      # con esta pausa ya va pensando la respuesta...
+        "pausa_s": 0.6,         # ...y con esta actúa, si la frase suena completa
         "silencio_s": 1.5,      # si sigues hablando antes de esto, junta las dos partes
         "medias_s": 5,          # si la frase queda a medias («…y que además»), espera esto a que sigas
         "max_frase_s": 40,
@@ -69,6 +77,7 @@ DEFECTO = {
         "confirmar": "riesgo",  # "minimo" (solo borrar, sudo, pagar...), "riesgo" o "siempre"
         "espera_s": 30,         # sin respuesta = no
     },
+    "pronunciacion": {},        # palabra = "como suena"
     "pantalla": {
         "velocidad": 3000,      # píxeles/segundo del cursor
         "ocr": "spa+eng",
@@ -86,7 +95,7 @@ def cargar(ruta=None):
             if seccion not in cfg:
                 raise SystemExit(f"{ruta}: sección desconocida [{seccion}]")
             for clave, valor in valores.items():
-                if clave not in cfg[seccion]:
+                if clave not in cfg[seccion] and seccion != "pronunciacion":
                     raise SystemExit(f"{ruta}: opción desconocida {seccion}.{clave}")
                 cfg[seccion][clave] = valor
     DATOS.mkdir(parents=True, exist_ok=True, mode=0o700)

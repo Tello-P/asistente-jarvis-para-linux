@@ -6,6 +6,14 @@
 # umbral_es = 0.6          # acento español: igual (prueba con `jarvis micro`)
 # espanol = true
 # oido = "parakeet"        # o "whisper" (más lento)
+# motor = "pocket"         # voz natural; "piper" = ligera
+# pocket = "charles"       # charles, paul, george, peter_yearsley, stuart_bell, javert, michael...
+# velocidad = 1.25
+# tono = 5                 # semitonos; más = más agudo, 0 = el original
+# expresividad = 1.0       # 0.7 = más formal
+# solo_mi_voz = 0.45       # tras «aprende mi voz»: súbelo si obedece a otros, bájalo si a veces no te reconoce
+# dormir_min = 20          # minutos sin usarse para soltar ~1 GB de memoria; 0 = nunca
+# adelanta_s = 0.3         # pausa con la que ya va pensando
 # pausa_s = 0.6            # con esta pausa se pone en marcha
 # silencio_s = 1.5         # si sigues hablando antes de esto, junta las dos partes
 # medias_s = 5             # espera extra si dejas la frase a medias («…y que además»)
@@ -44,6 +52,10 @@
 # a_la_vez = 3             # tareas en segundo plano simultáneas
 # donde = "virtual"        # "escritorio" = su navegador se ve en el escritorio 9
 # programa = ""            # "" = busca chromium, chrome, brave...
+
+[pronunciacion]
+# palabra = "como suena"
+# hyprland = "jáiperland"
 
 [seguridad]
 # confirmar = "riesgo"     # "siempre" = pregunta antes de cada acción

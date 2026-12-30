@@ -1,9 +1,12 @@
 """Órdenes frecuentes resueltas al instante, sin modelo."""
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
+from . import papelera
+from .avisos import CUANTO, dura, segundos
 from .politica import normaliza
 
 NUM = {w: i for i, w in enumerate("cero uno dos tres cuatro cinco seis siete ocho nueve diez".split())}
@@ -26,8 +29,16 @@ def _bateria():
     return "No veo ninguna batería."
 
 
+# Consultar la hora y poco más no cambia nada: no hace falta esperar a ver si el usuario sigue.
+ACCION = re.compile(r"^(abre|abreme|lanza|inicia|cierra|ve|vete|cambia|vuelve|pasa|enfoca|llevame|mueve|manda|lleva|pon\w*|quita|sube|baja|ajusta|silenci\w+|bloquea|haz|saca|toma"
+                    r"|deshaz|recupera|crea|avisa\w*|recuerda\w*|cancela|para|deten|borra|pausa|sigue|siguiente|anterior|reproduce|olvida\w*|apunta|memoriza|aprende)\b")
+
+
 def intenta(texto, h):
-    """Respuesta, o None si le toca al modelo."""
+    """Respuesta, o None si le toca al modelo. Con h=None solo dice si parece una acción inmediata."""
+    if h is None:
+        t = re.sub(r"^\W*(oye |hey )?(jarvis\W+)?", "", normaliza(texto))
+        return bool(ACCION.match(t))
     original = texto.strip().strip("¿?¡!. ")
     t = re.sub(r"[¿?¡!.,]", "", normaliza(original)).strip()
     t = re.sub(r"^(oye |hey )?jarvis ", "", t)
@@ -69,6 +80,50 @@ def intenta(texto, h):
         if n is not None:
             h.usar("i3", {"orden": f"workspace number {n}"})
             return f"Escritorio {n}."
+    if m := re.fullmatch(r"(?:mueve|manda|lleva|pasa) (?:esto|esta ventana|la ventana)(?: actual)? al? (?:el )?(?:escritorio|espacio)(?: numero)? (\w+)", t):
+        n = NUM.get(m[1], int(m[1]) if m[1].isdigit() else None)
+        if n is not None:
+            h.usar("i3", {"orden": f"move container to workspace number {n}"})
+            return f"Movida al {n}."
+    if m := re.fullmatch(r"(?:ve|cambia|vuelve|pasa|enfoca)(?:te)? (?:al? |el |la )*(.+)", t):
+        if h.enfoca(m[1]):
+            return "Aquí está."
+    if re.fullmatch(r"(abre|ensename) (el |la )?(ultim[oa]|lo ultimo)( archivo| descarga)?( que (he |has )?(descargue|descargaste|descargado|baje|bajado)| descargad[oa]| de descargas)?", t):
+        return h.abre_ultimo()
+    if m := re.fullmatch(r"abre (?:la carpeta (?:de )?)?(descargas|documentos|imagenes|musica|videos|escritorio)", t):
+        return h.abre_carpeta(m[1])
+    if re.fullmatch(r"(haz|saca|toma)(me)? una captura( de pantalla| de la pantalla)?", t):
+        return h.foto()
+    if re.fullmatch(r"bloquea( la pantalla| el (ordenador|pc|equipo))?", t):
+        subprocess.Popen(["i3lock"] if shutil.which("i3lock") else ["loginctl", "lock-session"])
+        return "Bloqueado."
+    if re.fullmatch(r"deshaz( lo ultimo| eso| lo que has hecho)?|recupera lo (ultimo|que has borrado)( que has borrado)?", t):
+        return papelera.deshaz() or "No tengo nada que deshacer."
+    if m := re.fullmatch(rf"(?:pon|ponme|crea|inicia)(?:me)? (?:un temporizador|una cuenta atras|una alarma)(?: de| en| dentro de| para dentro de)? (?:{CUANTO})", t) \
+            or re.fullmatch(rf"(?:avisame|avisa)(?: en| dentro de) (?:{CUANTO})", t):
+        if s := segundos(m.groups()):
+            h.n.avisos.pon(s)
+            return f"Le aviso en {dura(s)}."
+    if m := re.fullmatch(rf"(?:avisame|recuerdame)(?: en| dentro de) (?:{CUANTO})(?: de)?(?: que)? (.+)", t):
+        if s := segundos(m.groups()[:4]):
+            h.n.avisos.pon(s, original[normaliza(original).rfind(m[5]):] if m[5] in normaliza(original) else m[5])
+            return f"Se lo recuerdo en {dura(s)}."
+    if m := re.fullmatch(rf"(?:avisame|recuerdame)(?: de)?(?: que)? (.+?)(?: en| dentro de) (?:{CUANTO})", t):
+        if s := segundos(m.groups()[1:5]):
+            h.n.avisos.pon(s, m[1])
+            return f"Se lo recuerdo en {dura(s)}."
+    if re.fullmatch(r"(quita|cancela|para|borra) (el|los|la|las) (temporizador(es)?|alarmas?|avisos?|recordatorios?)", t):
+        return "Quitado." if h.n.avisos.quita() else "No hay ninguno puesto."
+    if re.fullmatch(r"(cuanto|que) (le )?(queda|falta|tiempo queda)( al| para el| del)? (temporizador|aviso)", t):
+        l = h.n.avisos.lista()
+        return f"Quedan {dura(max(1, l[0][1] - time.time()))}." if l else "No hay ninguno puesto."
+    if re.fullmatch(r"(aprende|memoriza|registra) mi voz|solo hazme caso a mi", t):
+        return h.n.aprende_voz()
+    if re.fullmatch(r"olvida mi voz|haz caso a (todos|todo el mundo)", t):
+        h.n.quien.olvida()
+        return "De acuerdo, atenderé a cualquiera."
+    if m := re.fullmatch(r"olvida como (?:se hace |hacer |hago )?(.+)", t):
+        return "Olvidado; lo pensaré de nuevo." if h.n.recetas.olvida(m[1]) else "No tenía ninguna receta para eso."
     if re.fullmatch(r"(pon(la|lo)?|quita)( en| la)? pantalla completa", t):
         h.usar("i3", {"orden": "fullscreen toggle"})
         return "Hecho."

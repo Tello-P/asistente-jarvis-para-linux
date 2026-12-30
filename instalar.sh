@@ -9,7 +9,7 @@ paso() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 paso "Paquetes del sistema"
 sudo pacman -S --needed ollama uv xdotool tesseract tesseract-data-spa tesseract-data-eng \
   python-gobject python-cairo gtk3 at-spi2-core libpulse zenity xdg-utils \
-  xorg-server-xvfb xorg-xauth dbus chromium \
+  xorg-server-xvfb xorg-xauth dbus chromium ffmpeg \
   || { echo "Si pacman dice que falta un archivo, actualiza antes: sudo pacman -Syu"; exit 1; }
 
 paso "Programa"
@@ -18,7 +18,7 @@ chmod 700 "$DATOS"
 rm -rf "$APP"; mkdir "$APP"; cp -r "$ORIGEN/jarvis" "$APP/"
 [ -f "$CONF/config.toml" ] || cp "$ORIGEN/config.ejemplo.toml" "$CONF/config.toml"
 [ -x "$DATOS/venv/bin/python" ] || uv venv --python 3.12 --python-preference only-managed "$DATOS/venv"
-uv pip install --python "$DATOS/venv/bin/python" -r "$ORIGEN/requisitos.txt"
+uv pip install --python "$DATOS/venv/bin/python" --torch-backend cpu -r "$ORIGEN/requisitos.txt"
 # openWakeWord exige tflite, que no existe para Python 3.12; aquí se usa con ONNX.
 uv pip install --python "$DATOS/venv/bin/python" --no-deps openwakeword==0.6.0
 cat > "$HOME/.local/bin/jarvis" <<EOF
@@ -28,7 +28,7 @@ exec "$DATOS/venv/bin/python" -m jarvis "\$@"
 EOF
 chmod +x "$HOME/.local/bin/jarvis"
 
-paso "Modelos de voz (~750 MB)"
+paso "Modelos de voz (~1,8 GB)"
 PYTHONPATH="$APP" "$DATOS/venv/bin/python" -m jarvis.descargar
 
 paso "Modelo local (~3 GB)"

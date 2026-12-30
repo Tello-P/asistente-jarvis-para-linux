@@ -30,6 +30,10 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 |---|---|
 | «hey Jarvis» + orden | escucha y actúa (vale con acento español o inglés) |
 | «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | instantáneo, sin modelo |
+| «ve a Firefox», «mueve la ventana al 3», «abre la última descarga», «haz una captura», «bloquea» | instantáneo |
+| «avísame en 10 minutos», «recuérdame en una hora que…» | temporizadores; sobreviven a un reinicio |
+| «deshaz lo último» | recupera lo que Jarvis borró o tira lo que descargó |
+| «aprende mi voz» / «olvida mi voz» | solo te hace caso a ti («para» lo atiende de cualquiera) |
 | «recuerda que…», «olvida lo de…» | memoria permanente |
 | lo que quieras, sin repetir «hey Jarvis» | el micro sigue abierto hasta 30 s de silencio tras su respuesta |
 | hablarle encima mientras responde | se calla y te atiende |
@@ -51,6 +55,10 @@ Instala Claude Code y ejecuta `claude` una vez para entrar en tu cuenta.
 
 `jarvis` sin argumentos lista las órdenes de terminal. Si algo falla: `jarvis doctor`, `jarvis micro` y `journalctl --user -u jarvis -f`.
 
+## Recetas
+
+Si haces dos veces la misma orden y se resuelve con los mismos pasos en pantalla, a la tercera la repite sin pensar. Comprueba cada botón por su nombre; si algo ha cambiado, vuelve a pensarlo. «Olvida cómo se hace …» la borra.
+
 ## Segundo plano
 
 Jarvis tiene una pantalla virtual (no se ve) y un Chromium propio. Para que entre en webs con cuenta, inicia sesión tú una vez:
@@ -63,6 +71,8 @@ Cierra esa ventana al acabar. No puede usar en segundo plano tu Firefox ya abier
 
 ## Seguridad
 
+- Lo que borran sus comandos con `rm` va a la papelera, no se destruye. Con `sudo rm` o `/usr/bin/rm` sí.
+- La huella de tu voz (`mi_voz.npy`) no sale del PC. Es para que no obedezca a la tele, no una contraseña: una grabación tuya podría engañarla.
 - El navegador de Jarvis guarda las sesiones que inicies en él (`~/.local/share/jarvis/navegador`): entra solo donde quieras que actúe.
 - El cerebro recibe el título de la ventana que tienes delante. Para evitarlo: `contexto_ventana = false` en `[pantalla]`.
 
@@ -77,6 +87,7 @@ Cierra esa ventana al acabar. No puede usar en segundo plano tu Firefox ya abier
 
 `~/.config/jarvis/config.toml`, y después `systemctl --user restart jarvis`.
 
+- Pronuncia mal una palabra: añádela en `[pronunciacion]`.
 - Se corta solo al hablar: baja el volumen de los altavoces o usa auriculares. Si el sonido va mal, `cancelar_eco = false` (entonces, para cortarle mientras habla, di «hey Jarvis»).
 - Con el micro abierto, la tele o una conversación cercana puede tomarse por una orden: ciérralo con «gracias» o `$mod+F12`, o baja `conversacion_s`.
 - Otro micro que no sea el predeterminado: arranca Jarvis con la variable `PULSE_SOURCE` (nombres: `pactl list short sources`).

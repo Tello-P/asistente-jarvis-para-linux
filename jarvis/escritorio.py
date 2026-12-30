@@ -199,7 +199,8 @@ class Escritorio:
         x, y, w, h = rect
         els = [e for e in (self._accesible(v) if v else [])
                if x <= e["rect"][0] + e["rect"][2] / 2 <= x + w and y <= e["rect"][1] + e["rect"][3] / 2 <= y + h]
-        if len(els) < 8:
+        # Con controles de verdad no hace falta OCR (1-2 s); si faltara algo queda «captura».
+        if sum(e["tipo"] in ("botón", "campo", "enlace", "casilla", "pestaña", "menú") and bool(e["nombre"] or e["valor"]) for e in els) < 2:
             for o in self.ocr(rect):
                 cx, cy = o["rect"][0] + o["rect"][2] / 2, o["rect"][1] + o["rect"][3] / 2
                 if not any(e["rect"][0] <= cx <= e["rect"][0] + e["rect"][2] and

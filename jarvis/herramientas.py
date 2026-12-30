@@ -8,11 +8,12 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
-from . import politica
+from . import papelera, politica
 from .config import Cancelado
 
 APPS = [Path.home() / ".local/share/applications", Path("/usr/local/share/applications"),
@@ -51,6 +52,7 @@ def _esquemas():
         "clic_en": ("Clic en coordenadas de la última captura.", m(x=_n("x"), y=_n("y"), etiqueta=_s("texto o función de lo que pulsas"), boton=BOTON, doble={"type": "boolean", "opcional": True}), True),
         "arrastrar": ("Arrastra entre dos puntos de la última captura.", m(x1=_n("x"), y1=_n("y"), x2=_n("x"), y2=_n("y")), True),
         "escribir": ("Escribe texto. Con id, en ese campo de ver_pantalla y sustituyendo lo que haya; sin id, donde esté el foco.", m(texto=_s("texto"), id=_n("número del campo", opcional=True)), False),
+        "pasos": ("Varias acciones seguidas sobre la última ver_pantalla: mucho más rápido que de una en una. Se detiene si algo falla.", m(lista={"type": "array", "description": "en orden", "items": {"type": "object", "properties": {"accion": {"type": "string", "enum": ["clic", "escribir", "tecla"]}, "id": {"type": "integer"}, "texto": {"type": "string"}, "combo": {"type": "string"}}, "required": ["accion"]}}), False),
         "tecla": ("Pulsa una tecla o combinación: Return, Escape, Tab, ctrl+l, ctrl+s.", m(combo=_s("combinación")), False),
         "scroll": ("Desplaza la ventana.", m(direccion=_s("dirección", enum=["arriba", "abajo", "izquierda", "derecha"]), cantidad=_n("pasos, normal 5", opcional=True)), False),
         "abrir": ("Abre una aplicación por su nombre o una URL http(s).", m(nombre=_s("aplicación o URL")), False),
@@ -63,6 +65,7 @@ def _esquemas():
         "web_leer": ("Vuelve a leer la página; con buscar, solo los elementos que lo contengan.", m(buscar=_s("filtro", opcional=True)), False),
         "web_clic": ("Clic en un elemento de la página.", m(id=_n("número")), False),
         "web_escribir": ("Escribe en un campo de la página, o elige en un desplegable.", m(id=_n("número"), texto=_s("texto"), intro={"type": "boolean", "description": "pulsar Intro después", "opcional": True}), False),
+        "web_rellenar": ("Rellena varios campos de la página y, si quieres, pulsa un botón al final.", m(campos={"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "texto": {"type": "string"}}, "required": ["id", "texto"]}}, pulsar=_n("número del botón final", opcional=True)), False),
         "web_descargar": ("Descarga archivos con la sesión de la página: una url, o todos los enlaces que contengan el filtro.", m(url=_s("dirección de un archivo", opcional=True), filtro=_s("p. ej. .pdf", opcional=True), carpeta=_s("subcarpeta dentro de Descargas", opcional=True)), False),
         "musica": ("Música en YouTube Music, sin molestar.", m(accion=_s("qué hacer", enum=["pon", "pausa", "sigue", "siguiente", "anterior", "cierra"]), consulta=_s("canción, artista o lista; solo con pon", opcional=True)), False),
         "segundo_plano": ("Encarga una tarea a otro Jarvis que trabaja sin molestar al usuario. No sabe nada de esta charla: dale todos los datos.", m(tarea=_s("encargo completo"), titulo=_s("3-5 palabras")), False),
@@ -75,8 +78,9 @@ def _esquemas():
 ESQUEMAS = _esquemas()
 SOLO_FRENTE, SOLO_FONDO, SOLO_CLAUDE = {"segundo_plano"}, {"progreso"}, {"pasar_a_opus"}
 SIN_EFECTO = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "web_leer", "progreso", "pasar_a_opus"}
-PANTALLA = {"ver_pantalla", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3"}
-VISUALES = {"clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "i3"}
+PANTALLA = {"ver_pantalla", "pasos", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3"}
+CON_VISTA = {"clic", "escribir", "pasos", "abrir"}      # devuelven también cómo queda la ventana
+VISUALES = {"pasos", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "i3"}
 
 
 class Herramientas:
@@ -85,11 +89,14 @@ class Herramientas:
         self.n, self.tarea = nucleo, tarea
         self.pag = None                 # pestaña del navegador de Jarvis
         self.env = None                 # entorno de la pantalla virtual
+        self.lanzadas = []              # tareas de fondo que ha encargado esta orden
+        self.diario = []                # lo hecho en esta orden, para aprender recetas
         self.actuado = False            # ¿ha hecho ya algo en esta orden?
         self.cfg, self.esc, self.ov, self.mem = cfg, esc, ov, mem
         self.confirmar, self.cancel = confirmar, cancel
         self.lock = threading.Lock()
         self.els, self.ventana_els = [], None
+        self.tocado = None              # [tipo, nombre] del último elemento usado
         self.cap = None                 # (ox, oy, escala) de la última captura
         self.proc = None
 
@@ -127,6 +134,10 @@ class Herramientas:
                 r = f"Error: {e}"
             if nombre in VISUALES:
                 time.sleep(0.12)
+            if isinstance(r, str) and not r.startswith("Error") and r != self.NO and nombre != "pasos":
+                self._anota(nombre, args)
+            if nombre in CON_VISTA and (claude or nube) and isinstance(r, str) and r != self.NO:
+                r += self._vista()
             if isinstance(r, str) and r.startswith("Error"):
                 self.ov.log("error", r[:200])
             return r if isinstance(r, tuple) else (r, None)
@@ -141,6 +152,24 @@ class Herramientas:
         if not motivo and self.cfg["seguridad"]["confirmar"] == "siempre":
             motivo = "modo confirmar siempre"
         return not motivo or self.confirmar(motivo, detalle)
+
+    def _anota(self, nombre, args):
+        a = {k: v for k, v in args.items() if k != "id"}
+        if "id" in args and nombre in ("clic", "escribir") and self.tocado:
+            a["elemento"] = self.tocado
+        self.diario.append((nombre, a))
+
+    def _vista(self):
+        """La ventana tras actuar, si se puede leer al instante: ahorra una pregunta al modelo."""
+        try:
+            v = self.esc.activa()
+            els = self.esc._accesible(v) if v else []
+        except Exception:
+            return ""
+        if len(els) < 3:
+            return ""
+        self.els, self.ventana_els = els[:80], v["id"]
+        return "\nAhora se ve (números nuevos):\n" + self._listado(v)
 
     # ---- pantalla virtual ----
     def _usa_virtual(self):
@@ -182,6 +211,9 @@ class Herramientas:
         v, self.els = self.esc.elementos()
         self.els = self.els[:80]
         self.ventana_els = v and v["id"]
+        return self._listado(v)
+
+    def _listado(self, v):
         cab = f"Ventana: «{v['titulo'][:80]}» ({v['clase'].split(' ')[-1]})" if v else "Sin ventana activa"
         lineas = []
         for i, e in enumerate(self.els, 1):
@@ -208,6 +240,7 @@ class Herramientas:
         if (act and act["id"]) != self.ventana_els:
             return "Error: la ventana activa ha cambiado; usa ver_pantalla otra vez"
         e = self.els[id - 1]
+        self.tocado = [e["tipo"], e["nombre"]]
         nombre = e["nombre"] or e["valor"] or e["tipo"]
         self.ov("marca", rect=e["rect"], texto=nombre)
         if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}»"):
@@ -280,6 +313,28 @@ class Herramientas:
         if campos and not any(inicio in e["valor"] for e in campos):
             return "Aviso: he tecleado, pero el texto no aparece en ningún campo. Usa ver_pantalla y escribir con id."
         return "Escrito"
+
+    def _pasos(self, lista):
+        hechos = []
+        for n, p in enumerate(lista, 1):
+            p = dict(p)
+            accion = p.pop("accion", "")
+            if accion not in ("clic", "escribir", "tecla"):
+                return f"Error en el paso {n}: acción desconocida"
+            if self.cancel.is_set():
+                raise Cancelado()
+            try:
+                r = getattr(self, "_" + accion)(**p)
+            except (TypeError, ValueError, RuntimeError) as e:
+                r = f"Error: {e}"
+            if r == self.NO:
+                return f"Hechos {n - 1} pasos. {self.NO}"
+            if r.startswith(("Error", "Aviso")):
+                return f"Hechos {n - 1} de {len(lista)} pasos. En el {n} ({accion}): {r}"
+            self._anota(accion, p)
+            hechos.append(r)
+            time.sleep(0.08)
+        return "Hecho todo: " + "; ".join(hechos)
 
     def _tecla(self, combo):
         if not self._teclado(f"Pulsar {combo}", tecla=combo):
@@ -385,7 +440,7 @@ class Herramientas:
         if not self._permiso(self._riesgo("comando", cmd), cmd):
             return self.NO
         self.ov.log("hace", f"$ {cmd[:300]}")
-        env = {**(self.env or os.environ), "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat"}
+        env = {**(self.env or os.environ), "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat", "JARVIS_PYTHON": sys.executable}
         self.proc = p = subprocess.Popen(["bash", "-c", cmd], cwd=Path.home(), env=env, start_new_session=True,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
@@ -439,6 +494,56 @@ class Herramientas:
         r = self.mem.buscar(consulta, 8)
         return "\n".join(f"- {f[0]} [{time.strftime('%d/%m/%Y', time.localtime(f[4]))}, {f[2] or 'recuerdo'}] {f[3][:300]}" for f in r) or "Nada"
 
+    # ---- órdenes rápidas ----
+    def enfoca(self, nombre):
+        """Va a la ventana que se llame así. False si no hay o no está claro."""
+        import json
+        n, vistas = politica.normaliza(nombre), []
+
+        def baja(x):
+            if x.get("window") and x.get("window_type") != "dock":
+                p = x.get("window_properties", {})
+                if re.search(rf"\b{re.escape(n)}\b", politica.normaliza(f"{p.get('class', '')} {p.get('instance', '')} {x.get('name') or ''}")):
+                    vistas.append(x)
+            for y in x.get("nodes", []) + x.get("floating_nodes", []):
+                baja(y)
+        try:
+            baja(json.loads(self._i3msg("-t", "get_tree")))
+        except ValueError:
+            return False
+        if not vistas:
+            return False
+        self._i3msg("--", f"[con_id={vistas[0]['id']}] focus")
+        self.ov.log("hace", f"Voy a {nombre}")
+        return True
+
+    def abre_ultimo(self):
+        from .navegador import carpeta_descargas
+        fs = [f for f in carpeta_descargas().rglob("*") if f.is_file() and not f.name.startswith(".")
+              and f.suffix.lower() in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp3", ".mp4", ".mkv", ".txt", ".odt", ".docx", ".xlsx", ".ods", ".pptx", ".csv", ".zip")]
+        if not fs:
+            return "No veo nada en Descargas que pueda abrir."
+        f = max(fs, key=lambda x: x.stat().st_mtime)
+        self._lanza(["xdg-open", str(f)])
+        self.ov.log("hace", f"Abro {f}")
+        return f"Abro {f.stem.replace('_', ' ')[:60]}."
+
+    def abre_carpeta(self, cual):
+        clave = {"descargas": "DOWNLOAD", "documentos": "DOCUMENTS", "imagenes": "PICTURES", "musica": "MUSIC", "videos": "VIDEOS", "escritorio": "DESKTOP"}[cual]
+        r = subprocess.run(["xdg-user-dir", clave], capture_output=True, text=True, timeout=5).stdout.strip()
+        if not r or not Path(r).is_dir():
+            return "No encuentro esa carpeta."
+        self._lanza(["xdg-open", r])
+        return f"Abro {cual}."
+
+    def foto(self):
+        r = subprocess.run(["xdg-user-dir", "PICTURES"], capture_output=True, text=True, timeout=5).stdout.strip()
+        d = Path(r) if r and Path(r).is_dir() else Path.home()
+        f = d / time.strftime("captura-%Y%m%d-%H%M%S.png")
+        self.esc.captura(self.esc.monitor())[0].save(f)
+        self.ov.log("hace", f"Captura en {f}")
+        return f"Guardada en {d.name}."
+
     # ---- web ----
     def _web(self, coro, limite=180):
         return self.n.nav.corre(coro, self.cancel, limite)
@@ -475,6 +580,14 @@ class Herramientas:
         self.ov.log("hace", f"Escribo «{texto[:120]}»")
         return self._web(self.n.nav.escribir(p, id, texto, intro))
 
+    def _web_rellenar(self, campos, pulsar=None):
+        p = self._pestana()
+        for c in campos:
+            r = self._web_escribir(c["id"], c["texto"])
+            if r != "Escrito":
+                return r
+        return self._web_clic(pulsar) if pulsar is not None else "Campos rellenados"
+
     def _web_descargar(self, url="", filtro="", carpeta=""):
         from .navegador import carpeta_descargas, nombre_limpio
         p = self._pestana()
@@ -504,6 +617,8 @@ class Herramientas:
                 self.tarea.hecho, self.tarea.total = a, b
                 self.n.tareas.cambia()
         bien, mal = self._web(self.n.nav.descargar(p, enlaces, destino, avance), limite=3600)
+        if bien:
+            papelera.apunta("descarga", [str(x) for x in bien])
         r = f"{len(bien)} de {len(enlaces)} guardados y comprobados en {destino}: " + ", ".join(x.name for x in bien[:40])
         return r + ("\nFallos:\n" + "\n".join(mal[:15]) if mal else "") if bien else "Error: " + "; ".join(mal[:5])
 
@@ -517,7 +632,7 @@ class Herramientas:
 
     # ---- tareas ----
     def _segundo_plano(self, tarea, titulo):
-        self.n.tareas.lanza(tarea, titulo)
+        self.lanzadas.append(self.n.tareas.lanza(tarea, titulo))
         return "Encargado. Díselo al usuario en una frase corta; él recibirá un aviso al terminar."
 
     def _progreso(self, texto, hecho=0, total=0):

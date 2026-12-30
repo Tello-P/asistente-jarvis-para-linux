@@ -9,17 +9,22 @@ import socketserver
 import sys
 import threading
 import time
+import types
 
 from . import rapidas
+from .avisos import Avisos
 from .claude import Claude
 from .config import DATOS, SOCKET, Cancelado, cargar
 from .escritorio import Escritorio, Overlay
+from .habla import NOTA, Pronuncia
 from .herramientas import Herramientas
 from .local import Local
 from .memoria import Memoria
 from .navegador import Navegador
 from .nube import NoDisponible, Nube, nota
 from .politica import normaliza
+from .quien import Quien
+from .recetas import Recetas
 from .tareas import Tareas
 from .virtual import Virtual
 
@@ -81,12 +86,17 @@ PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local
 
 
 DE_FONDO = re.compile(r"[\s,]*\b(?:en segundo plano|de fondo|sin molestarme|mientras (?:yo )?(?:sigo|trabajo|hago|miro|veo|leo)\b.*)[\s,.]*", re.I)
+DE_PANTALLA = re.compile(r"\b(pulsa\w*|clic|click|dale a|escrib\w+|rellena\w*|selecciona\w*|marca\w*|elige|baja|desplaza\w*|en (la|mi) pantalla|en pantalla|esta (ventana|pagina|web)"
+                         r"|este (campo|boton|formulario|texto|error)|lo que (hay|pone|veo)|que pone)\b")
 CONTINUA = re.compile(r"\W*(y|e|tambien|ademas|luego|despues|pero)\b")
 
 
 class Nucleo:
     actual, actuable, fusion, t_frase, t_mira = "", None, False, 0.0, 0.0
-    tareas = locucion = oido = None
+    previa = ""
+    pensando_frase = False          # hay una frase oída que aún no se ha entendido
+    tareas = locucion = oido = quien = pronuncia = recetas = None
+    por_voz = 0.0                   # cuándo se oyó la orden en curso; 0 = no vino de la voz
     turno_pregunta = threading.Lock()       # una confirmación cada vez
 
     def __init__(self):
@@ -103,6 +113,10 @@ class Nucleo:
         self.virtual = Virtual()
         self.nav = Navegador(self.cfg["fondo"], self.virtual)
         self.tareas = Tareas(self)
+        self.avisos = Avisos(self.mem, self.avisa)
+        self.recetas = Recetas(self.mem)
+        self.quien = Quien(self.cfg["voz"]["solo_mi_voz"])
+        self.pronuncia = Pronuncia(self.cfg["pronunciacion"])
         self.local = Local(self.cfg["local"], self.h, self.mem, self.ov, self.cancel)
         self.nube = Nube(self.cfg["nube"], self.h, self.ov, self.cancel)
         self.permisos = {}              # token de cada Claude trabajando -> sus herramientas
@@ -116,14 +130,18 @@ class Nucleo:
         self.a_medias, self.t_medias = "", 0.0      # frase sin terminar y hasta cuándo se espera el resto
         self.eco = self.voz = self.trans = None
         if self.cfg["voz"]["activa"]:
-            from .voz import CancelaEco, Oido, Transcriptor, Voz
-            self.eco = CancelaEco()
-            self.sin_eco = self.cfg["voz"]["cancelar_eco"] and self.eco.activa()
-            if self.cfg["voz"]["cancelar_eco"] and not self.sin_eco:
+            from concurrent.futures import ThreadPoolExecutor
+
+            from .voz import CancelaEco, Escucha, Oido, Voz
+            self.eco, v = CancelaEco(), self.cfg["voz"]
+            self.sin_eco = v["cancelar_eco"] and self.eco.activa()
+            if v["cancelar_eco"] and not self.sin_eco:
                 print("Sin cancelación de eco: para cortarle mientras habla, di «hey Jarvis»", file=sys.stderr)
-            self.voz = Voz(self.cfg["voz"], CancelaEco.VOZ if self.sin_eco else None)
-            self.trans = Transcriptor(self.cfg["voz"])
-            self.oido = Oido(self.cfg["voz"], self, CancelaEco.MICRO if self.sin_eco else None)
+            with ThreadPoolExecutor(3) as ex:       # los tres modelos a la vez
+                voz = ex.submit(Voz, v, CancelaEco.VOZ if self.sin_eco else None, self.pronuncia)
+                trans = ex.submit(Escucha, v)
+                oido = ex.submit(Oido, v, self, CancelaEco.MICRO if self.sin_eco else None)
+                self.voz, self.trans, self.oido = voz.result(), trans.result(), oido.result()
 
     # ---- entrada ----
     def atento(self):
@@ -143,6 +161,7 @@ class Nucleo:
             self.para()
         self.abre()
         self.voz.pitido()
+        self.trans.despierta()
         self.precarga()
 
     def tic(self, hay_voz):
@@ -160,9 +179,9 @@ class Nucleo:
     def oye_voz(self, segundos, volumen, audio=None):
         """Alguien está hablando ahora mismo. Si Jarvis está dando su respuesta, se calla.
         Con voz clara, al momento; si podría ser su propio eco, antes escucha qué dice."""
-        if segundos < 0.4 or not self.voz.hablando or not self.sin_eco or self.confirmacion or self.cortado:
+        if segundos < 0.4 or not self.voz.hablando or not self.sin_eco or self.cortado:
             return
-        if self.fuerte(volumen):
+        if self.fuerte(volumen) and not self.confirmacion and not (self.quien and self.quien.huella is not None):
             self.callate()
         elif audio and volumen >= 0.25 * (self.volumen or VOLUMEN) and time.time() - self.t_mira > 0.6:
             self.t_mira = time.time()
@@ -185,6 +204,7 @@ class Nucleo:
 
     def oye(self, audio, desde):
         self.anterior, self.t_frase = self.t_frase, time.time()
+        self.pensando_frase = True
         self.t_medias = max(self.t_medias, time.time() + 5)       # da tiempo a transcribir la continuación
         self.frases.put((audio, desde, self.anterior))
 
@@ -195,19 +215,79 @@ class Nucleo:
                 from .voz import nivel
                 v = nivel(audio)
                 if desde is None:               # vistazo mientras Jarvis habla
-                    if self.voz.hablando and not self.cortado and self.creible(self.trans(audio)):
+                    if not self.voz.hablando or self.cortado:
+                        continue
+                    t = self.trans(audio)
+                    if self.confirmacion:       # mientras pregunta solo vale pedirle que pare
+                        if self.pide_parar(t):
+                            self.niega(t)
+                    elif self.creible(t) and (self.pide_parar(t) or not self.quien or self.quien.es_el(audio)):
                         self.callate()
                     continue
                 dudosa = desde < self.fin_voz and not self.fuerte(v)
-                if dudosa and v < 0.25 * (self.volumen or VOLUMEN) and self.t_corte < desde:
-                    continue
                 t = self.trans(audio)
+                if dudosa and v < 0.25 * (self.volumen or VOLUMEN) and self.t_corte < desde and not self.pide_parar(t):
+                    continue
+                if self.quien and self.quien.muestras is not None:
+                    if desde > self.fin_voz and len(t.split()) > 1 or self.pide_parar(t):   # nunca su propio eco
+                        self.sigue_aprendiendo(audio, t)
+                    continue
+                if self.quien and re.search(r"\w", t) and not self.pide_parar(t) and not self.quien.es_el(audio):
+                    self.ov.log("oye", f"{t}  (no reconozco su voz)")
+                    continue
                 if re.search(r"\w", t) and (not dudosa or self.creible(t)):
                     if desde > self.fin_voz:
                         self.volumen = 0.7 * self.volumen + 0.3 * v if self.volumen else v
                     self.entiende(t, desde, anterior)
             except Exception as e:
                 print("transcripción:", repr(e), file=sys.stderr, flush=True)
+            finally:
+                if self.frases.empty():
+                    self.pensando_frase = False
+
+    def pide_parar(self, t):
+        """«Para», «espera»...: se atiende siempre, lo diga quien lo diga, salvo que lo acabe de decir Jarvis."""
+        n = normaliza(t)
+        m = re.search(r"\b(para|parate|stop|basta|espera|callate|calla|cancela|detente)\b", n)
+        return bool(m and SOLO_CORTE.fullmatch(n) and not re.search(rf"\b{m[1]}\b", normaliza(self.voz.texto)[-120:] if self.voz.hablando else ""))
+
+    def niega(self, t):
+        """Han dicho «para» en plena pregunta: es un no, y se calla."""
+        c = self.confirmacion
+        self.ov.log("oye", t)
+        self.voz.calla()
+        if c:
+            c.put(False)
+
+    def aprende_voz(self):
+        from .quien import MODELO
+        if not self.oido:
+            return "La voz está desactivada."
+        if not MODELO.exists():
+            return "Me falta el modelo para reconocer voces. Vuelva a ejecutar el instalador."
+        self.quien.empieza()
+        self.abierta = True
+        return "Hábleme con normalidad unos veinte segundos: cuénteme qué ha hecho hoy, por ejemplo. No interpretaré lo que diga."
+
+    def sigue_aprendiendo(self, audio, t):
+        if re.fullmatch(r"\W*(cancela|dejalo|para)\W*", normaliza(t)):
+            self.quien.muestras = None
+            return self.di("Lo dejamos. No he guardado nada.")
+        falta = self.quien.añade(audio)
+        self.abre()
+        if falta:
+            self.ov.estado("escuchando", f"Siga hablando… {falta:.0f} s más")
+        else:
+            self.cola.put(("aviso", types.SimpleNamespace(orden="aprender la voz del usuario"), "Listo. A partir de ahora solo le haré caso a usted; «para» lo atenderé de cualquiera."))
+
+    def asienta(self):
+        """Las órdenes instantáneas esperan a la pausa completa, por si el usuario sigue hablando."""
+        if not self.por_voz:
+            return
+        limite = self.por_voz + self.cfg["voz"]["pausa_s"] - self.cfg["voz"]["adelanta_s"]
+        while time.time() < limite or self.oido and self.oido.seg.segundos or not self.frases.empty() or self.pensando_frase:
+            if self.cancel.wait(0.02):
+                raise Cancelado()
 
     def entiende(self, t, desde, anterior=0.0):
         """Decide qué hacer con una frase oída."""
@@ -220,8 +300,7 @@ class Nucleo:
                 self.ov.log("oye", t)
                 c.put(es_si(t))
             elif corte(t) is not None and not es_si(t):
-                self.ov.log("oye", t)
-                self.para()
+                self.niega(t)
             return
         if self.ocupado and not self.cortado:
             if self.tareas and re.fullmatch(rapidas.CONTROL, re.sub(r"[^\w\s]", "", normaliza(t)).strip()):
@@ -268,7 +347,7 @@ class Nucleo:
             self.t_medias = time.time() + self.cfg["voz"]["medias_s"]
             self.a_medias = t
             return
-        self.cola.put(t)
+        self.cola.put(("voz", self.t_frase, t) if self.t_frase else t)
 
     @property
     def fin_voz(self):
@@ -292,7 +371,7 @@ class Nucleo:
         while not self.cola.empty():
             try:
                 t = self.cola.get_nowait()
-                if isinstance(t, tuple):
+                if isinstance(t, tuple) and t[0] not in ("voz", "aviso"):
                     t[1].put("Parado.")
             except queue.Empty:
                 break
@@ -313,9 +392,11 @@ class Nucleo:
         if not self.locucion:
             from .voz import Locucion
             self.ov.estado("hablando", "Hablando")
-            self.locucion = Locucion(self.voz)
+            self.locucion = Locucion(self.voz, self.pronuncia.aprende)
         self.locucion(trozo)
-        self.ov("vivo", tipo="dice", texto=self.locucion.todo)
+        visto = NOTA.sub("", self.locucion.todo)
+        if not visto.startswith("[["):
+            self.ov("vivo", tipo="dice", texto=visto)
 
     def di(self, texto):
         l, self.locucion = self.locucion, None
@@ -325,7 +406,7 @@ class Nucleo:
             else:
                 self.ov.log("dice", texto)
             l.termina()
-            if texto and normaliza(texto)[-25:] in normaliza(l.todo):
+            if texto and normaliza(texto)[-25:].strip() in normaliza(l.todo):
                 return                          # ya está dicho
         if texto:
             self.ov.log("dice", texto)
@@ -345,7 +426,7 @@ class Nucleo:
                 if cancel.wait(0.2):
                     raise Cancelado()
             c = self.confirmacion = queue.Queue()
-            de = f"Para «{tarea.titulo}». " if tarea else ""
+            de = f"Es por la tarea «{tarea.titulo}». " if tarea else ""
             self.ov.log("hace", f"¿Permites esto? ({motivo})\n{detalle}")
             self.ov("pregunta", motivo=de + motivo, detalle=detalle)
             self.ov.estado("confirmar", "¿Lo hago?")
@@ -430,7 +511,7 @@ class Nucleo:
     # ---- cerebro ----
     def procesa(self, texto):
         self.ov.log("oye", texto)
-        de_claude = False
+        de_claude, hechos = False, []
         m = PRIVADO.match(texto)
         if m:       # ni sale del PC ni se guarda: el historial sí viaja a la nube
             texto = texto[m.end():].strip()
@@ -443,15 +524,30 @@ class Nucleo:
             r = self.claude.responder(lambda nueva: self.para_claude(tarea, nueva), opus=self.dificil(texto))
             de_claude = not self.claude.fue_opus
         else:
+            if rapidas.intenta(texto, None):        # ¿lo sería? Sin hacerla todavía
+                self.asienta()
             r = rapidas.intenta(texto, self.h)
             if r is None and self.tareas and DE_FONDO.search(texto):
                 t = DE_FONDO.sub(" ", texto).strip(" ,.")
                 if len(t.split()) > 1:
                     self.tareas.lanza(t[0].upper() + t[1:], re.sub(r"\s*\b(?:de|en|desde)?\s*https?://(?:www\.)?([^/\s:]+)\S*", r" de \1", t).capitalize())
                     r = "Me pongo con ello. Le aviso al terminar."
+            if r is None and self.recetas and (pasos := self.recetas.busca(texto)):
+                self.asienta()
+                self.ov.estado("actuando", "Esto ya me lo sé")
+                bien, hechos = self.recetas.sigue(pasos, self.h)
+                if bien:
+                    r = "Hecho, señor."
+                else:
+                    self.recetas.olvida(texto)      # algo ha cambiado: se piensa de nuevo
             if r is None:
-                r = self.piensa(texto)
+                self.h.diario = []
+                r = self.piensa(texto, hechos)
                 de_claude = self.claude.lista() and not self.claude.fue_opus
+                if r and self.recetas and not self.cancel.is_set():
+                    self.recetas.apunta(texto, self.h.diario)
+        if r and self.pronuncia:
+            r = self.pronuncia.aprende(r)
         if r:
             self.mem.turno(texto, r)
             if de_claude:
@@ -466,17 +562,29 @@ class Nucleo:
     def para_claude(self, texto, nueva):
         """Una sesión nueva recibe el contexto entero; una abierta, solo lo que no ha visto."""
         if nueva:
-            return Claude.une(self.local.contexto(texto))
+            return Claude.une(self.local.contexto(texto)) + self.pantalla_previa(texto)
         otros = "\n".join(f"{'Usuario' if r == 'usuario' else 'Jarvis'}: {t[:400]}" for _, r, t in self.mem.desde(self.claude.visto)[-8:])
-        return (f"[Mientras tanto:\n{otros}]\n\n" if otros else "") + self.local.contexto(texto, charla=False)[-1]["content"]
+        return (f"[Mientras tanto:\n{otros}]\n\n" if otros else "") + self.local.contexto(texto, charla=False)[-1]["content"] + self.pantalla_previa(texto)
 
-    def piensa(self, texto):
-        hechos = []
+    def pantalla_previa(self, texto):
+        """Si la orden va de lo que hay en pantalla, se envía ya leída."""
+        if not self.tareas or self.previa == texto or not DE_PANTALLA.search(normaliza(texto)):
+            return ""
+        self.previa = texto
+        try:
+            return "\n\n[Ya he hecho ver_pantalla:\n" + self.h.usar("ver_pantalla", {})[0][:5000] + "]"
+        except Cancelado:
+            raise
+        except Exception:
+            return ""
+
+    def piensa(self, texto, hechos=()):
+        hechos, self.previa = list(hechos), ""
         if self.claude.lista():
             try:
-                return self.claude.principal(lambda nueva: self.para_claude(texto, nueva), opus=self.dificil(texto))
+                return self.claude.principal(lambda nueva: self.para_claude(texto, nueva) + nota(hechos), opus=self.dificil(texto))
             except NoDisponible as e:
-                hechos = e.hechos
+                hechos += e.hechos
                 self.ov.log("piensa", f"Claude no disponible ({e}). Sigo con la reserva.")
         if not self.nube.lista():
             return self.local.responder(texto, nota(hechos))
@@ -494,6 +602,10 @@ class Nucleo:
             self.ocupado = True
             self.cancel.clear()
             self.h.actuado = self.fusion = False
+            self.h.lanzadas = []
+            self.por_voz = 0.0
+            if isinstance(t, tuple) and t[0] == "voz":
+                self.por_voz, t = t[1], t[2]
             if isinstance(t, tuple) and t[0] == "aviso":
                 self.cuenta(*t[1:])
                 continue
@@ -508,6 +620,8 @@ class Nucleo:
                 self.ov.estado("listo", "Listo")
             except Cancelado:
                 r = "Parado."
+                for x in self.h.lanzadas:       # lo que acababa de encargar tampoco sigue
+                    self.tareas.para(x)
                 self.di("")
                 if self.fusion:
                     continue
@@ -534,10 +648,16 @@ class Nucleo:
                 if respuesta:
                     respuesta.put(r)
 
-    def cuenta(self, tarea, texto):
+    def cuenta(self, tarea, texto, repetido=False):
         try:
-            self.mem.turno(f"[tarea en segundo plano] {tarea.orden}", texto or "Hecho.")
+            while self.oido and (self.oido.seg.segundos or self.pensando_frase):       # que acabe de hablar
+                if self.cancel.wait(0.05):
+                    break
+            if not repetido:
+                self.mem.turno(f"[tarea en segundo plano] {tarea.orden}", texto or "Hecho.")
             self.di(texto)
+            if texto and not repetido and self.cortado and self.voz.fin - self.voz.desde < 1.5:
+                self.cola.put(("aviso", tarea, texto, True))        # no ha llegado a oírse
         except Exception as e:
             print("aviso:", repr(e), file=sys.stderr, flush=True)
         finally:
@@ -553,6 +673,8 @@ class Nucleo:
             time.sleep(60)
             try:
                 self.nav.descansa()
+                if self.trans and not self.abierta and not self.ocupado:
+                    self.trans.descansa()
                 if self.virtual.env and not self.nav.ctx and not self.virtual.duenyo.locked() and not self.tareas.activas() \
                         and time.time() - self.nav.usado > 600:
                     self.virtual.cierra()
@@ -636,6 +758,7 @@ class Nucleo:
         os.umask(viejo)
         threading.Thread(target=self.trabaja, daemon=True).start()
         threading.Thread(target=self.mantiene, daemon=True).start()
+        self.avisos.arranca()
         self.precarga()
         if self.oido:
             threading.Thread(target=self.transcribe, daemon=True).start()
