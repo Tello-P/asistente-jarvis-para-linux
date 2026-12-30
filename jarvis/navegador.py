@@ -321,6 +321,8 @@ class Navegador:
             raise RuntimeError("Google pide comprobar que no eres un robot: ábrelo tú con «jarvis navegador»")
         for _ in range(40):
             if await self._suena(p):
+                # Más baja que la voz de Jarvis, que ya no puede subir más.
+                await p.evaluate("() => { const m = document.querySelector('#movie_player'); if (m && m.setVolume) m.setVolume(40); else document.querySelector('video').volume = 0.4; }")
                 return await self.cancion()
             await asyncio.sleep(0.5)
         raise RuntimeError("YouTube Music no arranca; puede que pida iniciar sesión (jarvis navegador)")

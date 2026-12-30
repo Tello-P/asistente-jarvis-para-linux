@@ -7,6 +7,7 @@ import ctypes
 import json
 import math
 import sys
+import time
 
 import cairo
 import gi
@@ -19,6 +20,7 @@ COLOR = {"escuchando": "#6fb8e8", "pensando": "#d9b36c", "actuando": "#7fc98f", 
          "confirmar": "#f0a35e", "claude": "#d9b36c", "listo": "#8b94a4", "error": "#f07a6a", "pausa": "#e8d36b"}
 FONDO, BORDE, TEXTO, TENUE = "#12151b", "#262c38", "#e9ebef", "#8b94a4"
 ANCHO, MARGEN, RADIO = 380, 16, 14
+LINEAS, CPS = 5, 16     # alto fijo de la respuesta y caracteres por segundo al leer en voz alta
 
 
 def rgb(h):
@@ -150,6 +152,7 @@ class Panel(Capa):
         self.dice = self.detalle = ""
         self.tareas, self.pregunta, self.activo = [], None, False
         self.botones, self.al_pulsar = [], al_pulsar
+        self.largo, self.desliz, self.t_dice = None, 0, 0   # (layout, alto visible) si no cabe
         self.pausado, self.sordo = False, False
         self.w, self.h = ANCHO, 44
         super().__init__(ANCHO, 44)
@@ -169,8 +172,9 @@ class Panel(Capa):
         lay.set_font_description(Pango.FontDescription(fuente))
         lay.set_width(int(ancho * Pango.SCALE))
         lay.set_wrap(Pango.WrapMode.WORD_CHAR)
-        lay.set_height(-lineas)
-        lay.set_ellipsize(Pango.EllipsizeMode.END)
+        if lineas:
+            lay.set_height(-lineas)
+            lay.set_ellipsize(Pango.EllipsizeMode.END)
         return lay
 
     def piezas(self):
@@ -180,8 +184,15 @@ class Panel(Capa):
         lista = list(self.tareas)
         if self.activo:
             principal = self.pregunta["motivo"] if self.pregunta else self.dice if self.estado in ("hablando", "listo", "pausa") and self.dice else self.titulo
-            lay = self.disena("Noto Sans 11", principal or " ", util - 20, 5)
+            habla = bool(self.dice) and principal == self.dice
+            lay = self.disena("Noto Sans 11", principal or " ", util - 20, 0 if habla else LINEAS)
             tw, th = lay.get_pixel_size()
+            self.largo = None
+            if habla and lay.get_line_count() > LINEAS:     # no cabe: ventana fija y el texto se desliza
+                r = lay.get_line_readonly(LINEAS - 1).get_extents()[1]
+                alto = lay.index_to_pos(lay.get_line_readonly(LINEAS - 1).start_index).y + r.height
+                th = math.ceil(alto / Pango.SCALE)
+                self.largo = (lay, th)
             P.append((MARGEN + 20, y, lay, TEXTO))
             self.punto = y + min(th, 22) / 2
             y += th
@@ -293,8 +304,35 @@ class Panel(Capa):
             cr.fill()
         for x, y, lay, color in P:
             cr.set_source_rgb(*rgb(color))
+            cr.save()
+            if self.largo and lay is self.largo[0]:
+                cr.rectangle(x, y, w - x, self.largo[1])
+                cr.clip()
+                y -= self.desliz
             cr.move_to(x, y)
             PangoCairo.show_layout(cr, lay)
+            cr.restore()
+
+    def resto(self):
+        """Segundos que faltan para terminar de leer lo que se dice."""
+        return max(0, len(self.dice) / CPS - (time.monotonic() - self.t_dice)) if self.dice else 0
+
+    def pon_dice(self, texto):
+        if not self.dice or not texto.startswith(self.dice[:20]) and not self.dice.startswith(texto[:20]):
+            self.t_dice, self.desliz = time.monotonic(), 0
+        self.dice = texto
+
+    def desliza(self):
+        """Acerca el texto, poco a poco, a la línea que se va leyendo."""
+        if not (self.largo and self.activo):
+            return
+        lay, alto = self.largo
+        leido = self.dice[:int((time.monotonic() - self.t_dice) * CPS)]
+        y = lay.index_to_pos(len(leido.encode())).y / Pango.SCALE
+        meta = max(0, min(y - alto * 2 / LINEAS, lay.get_pixel_size()[1] - alto))
+        if abs(meta - self.desliz) > 0.5:
+            self.desliz += (meta - self.desliz) * 0.08
+            self.queue_draw()
 
 
 class App:
@@ -328,6 +366,8 @@ class App:
     def tic(self):
         if self.visible and self.trabaja and not self.oculto:
             self.halo.seguir()
+        if not self.oculto:
+            self.panel.desliza()
         return True
 
     def encima(self):
@@ -386,11 +426,11 @@ class App:
             self.visible = True
             if m["estado"] == "listo":
                 p.detalle = ""
-                self.t_fin = GLib.timeout_add(int(m.get("ms", 7000)), self.dormir)
+                self.t_fin = GLib.timeout_add(int(max(m.get("ms", 7000), p.resto() * 1000 + 3000)), self.dormir)
             self.refresca()
         elif op == "log":
             if m["tipo"] == "dice":
-                p.dice = m["texto"][:600]
+                p.pon_dice(m["texto"][:6000])
             elif m["tipo"] == "error":
                 p.detalle = m["texto"][:160]
             else:
@@ -398,7 +438,7 @@ class App:
             self.refresca()
         elif op == "vivo":              # texto que se está generando ahora mismo
             if m["tipo"] == "dice":
-                p.dice = m["texto"][-600:]
+                p.pon_dice(m["texto"][:6000])
             else:
                 p.detalle = m["texto"][-160:].replace("\n", " ")
             self.refresca()

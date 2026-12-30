@@ -78,7 +78,7 @@ def test_respuesta_sin_palabra_clave(n):
 def test_ocupado(n):
     n.ocupado = True
     n.entiende("Qué calor hace hoy", time.time())
-    assert n.cola.empty() and not n.cancel.is_set()
+    assert n.cola.get_nowait() == "Qué calor hace hoy" and not n.cancel.is_set()
     n.entiende("Para, abre Firefox", time.time())
     assert n.cancel.is_set() and n.cola.get_nowait() == "abre Firefox" and n.abierta
 
@@ -380,7 +380,10 @@ def test_llamarlo_por_su_nombre_mientras_trabaja(n):
     n.ocupado = True
     n.trans = Oye("Jarvis, abre Firefox")
     n.llamado(np.zeros(100))
-    assert n.cancel.is_set() and n.cola.get_nowait() == "abre Firefox"
+    assert not n.cancel.is_set() and n.cola.get_nowait() == "abre Firefox"
+    n.trans = Oye("Jarvis, para")
+    n.llamado(np.zeros(100))
+    assert n.cancel.is_set()
 
 
 @pytest.mark.parametrize("interrumpir,respuesta,abierta", [(True, "Hecho.", True), (False, "Hecho.", False), (False, "¿Cuál de los dos?", True)])
@@ -443,3 +446,47 @@ def test_sigue_aunque_solo_lo_oiga_uno(n):
     assert n.cola.get_nowait() == "Sigue, sigue."
     n.voz.pausada = True; n.voz.sigue = lambda: setattr(n.voz, "pausada", False)
     n.entiende("Sigue, sigue", time.time()); assert not n.voz.pausada and n.cola.empty()
+
+
+def test_interrumpir_encola_sin_cancelar(n):
+    n.ocupado, n.actual = True, "abre el informe"
+    n.h = S(actuado=True)
+    for t in ("Pon música de Queen", "Mejor dime la hora", "y busca gatos"):
+        n.entiende(t, time.time())
+    assert not n.cancel.is_set()
+    assert [n.cola.get_nowait() for _ in range(3)] == ["Pon música de Queen", "Mejor dime la hora", "y busca gatos"]
+    for t in ("Vale", "Gracias", "Sí, sí", "Mmm"):
+        n.entiende(t, time.time()); assert n.cola.empty() and not n.cancel.is_set(), t
+
+
+def test_correccion_va_antes_que_la_cola(n):
+    n.ocupado = True
+    n.cola.put("busca gatos")
+    n.entiende("No, en el otro campo", time.time())
+    assert n.cancel.is_set()
+    assert [n.cola.get_nowait(), n.cola.get_nowait()] == ["No, en el otro campo", "busca gatos"]
+
+
+def test_para_al_decir_el_resultado_no_tira_la_cola(n):
+    calladas = []
+    n.voz.calla = lambda: calladas.append(1)
+    n.ocupado = n.respondiendo = True
+    n.cola.put("busca gatos")
+    n.entiende("Para", time.time())
+    assert calladas and not n.cancel.is_set() and n.cola.get_nowait() == "busca gatos"
+
+
+def test_hey_jarvis_no_cancela(n):
+    n.precarga, n.ocupado = lambda: None, True
+    n.voz.pitido, n.trans = lambda: None, Oye("")
+    n.despierta()
+    assert not n.cancel.is_set() and n.cortado and n.atento()
+
+
+@pytest.mark.parametrize("tapada", [False, True])
+def test_resultado_callado_a_medias_se_dice_al_acabar(n, tapada):
+    dicho = []
+    n.voz.decir, n.voz.callado = dicho.append, tapada
+    n.locucion = S(todo="He abierto el informe.", termina=lambda: None)
+    n.di("He abierto el informe.")
+    assert dicho == (["He abierto el informe."] if tapada else [])

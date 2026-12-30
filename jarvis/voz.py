@@ -446,6 +446,7 @@ class Pocket:
             self.filtro = f"{pausas},rubberband=tempo={v:.3f}:pitch={tono:.4f}:formant=preserved"
         else:                           # sin rubberband el tono arrastra un poco el timbre
             self.filtro = f"{pausas},asetrate={round(self.hz * tono)},aresample={self.hz},atempo={v / tono:.3f}"
+        self.filtro += ",volume=23dB,alimiter=limit=0.95:attack=5:release=80:level=false"     # sale floja: la sube sin saturar
 
     def __call__(self, frase):
         for c in self.m.generate_audio_stream(self.estado, frase):

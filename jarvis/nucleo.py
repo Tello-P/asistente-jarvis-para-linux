@@ -104,7 +104,6 @@ PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local
 DE_FONDO = re.compile(r"[\s,]*\b(?:en segundo plano|de fondo|sin molestarme|mientras (?:yo )?(?:sigo|trabajo|hago|miro|veo|leo)\b.*)[\s,.]*", re.I)
 DE_PANTALLA = re.compile(r"\b(pulsa\w*|clic|click|dale a|escrib\w+|rellena\w*|selecciona\w*|marca\w*|elige|baja|desplaza\w*|en (la|mi) pantalla|en pantalla|esta (ventana|pagina|web)"
                          r"|este (campo|boton|formulario|texto|error)|lo que (hay|pone|veo)|que pone)\b")
-CONTINUA = re.compile(r"\W*(y|e|tambien|ademas|luego|despues|pero)\b")
 
 
 
@@ -159,6 +158,7 @@ class Nucleo:
     previa = ""
     pensando_frase = False          # hay una frase oída que aún no se ha entendido
     tareas = locucion = oido = quien = pronuncia = recetas = None
+    respondiendo = False                # la tarea ya está hecha: solo falta decirlo
     por_voz = 0.0                   # cuándo se oyó la orden en curso; 0 = no vino de la voz
     turno_pregunta = threading.Lock()       # una confirmación cada vez
 
@@ -282,8 +282,9 @@ class Nucleo:
         self.ov.estado("listo", "Di «hey Jarvis» para volver a hablar", ms=2500)
 
     def despierta(self):
-        if self.ocupado:
-            self.para()
+        if self.ocupado:                # se calla para escuchar; la tarea sigue
+            self.cortado, self.dudando = True, False
+            self.voz.calla()
         self.abre()
         self.voz.pitido()
         self.trans.despierta()
@@ -361,8 +362,8 @@ class Nucleo:
             otra = getattr(t2, "otra", "")
         ocupado = self.ocupado
         self.despierta()
-        if len(resto.split()) >= 2:
-            self.cortado = ocupado              # ya se ha parado lo anterior: esto es una orden nueva
+        if len(resto.split()) >= 2 or corte(resto) is not None:
+            self.cortado = ocupado              # ya está callado
             self.entiende(Dicho(resto, otra), time.time())
 
     def transcribe(self):
@@ -492,13 +493,33 @@ class Nucleo:
         if self.dudando:                # ha dicho otra cosa: la respuesta a medias se deja
             self.dudando = False
             self.voz.calla()
-        if self.ocupado and not self.cortado:
-            if self.tareas and re.fullmatch(rapidas.CONTROL, re.sub(r"[^\w\s]", "", normaliza(t)).strip()):
+        if self.ocupado and not (self.respondiendo and self.cortado):
+            limpio = re.sub(r"[^\w\s]", "", normaliza(t)).strip()
+            if self.tareas and re.fullmatch(rapidas.CONTROL, limpio):
                 self.ov.log("oye", t)           # va por las tareas de fondo, no por lo de ahora
                 self.di(rapidas.intenta(t, self.h))
                 return
             resto = None if no_suelto(t) else corte(t)
-            if resto is None and self.actual and not self.h.actuado and not self.voz.hablando \
+            if resto is not None:               # lo ha pedido: parar o corregir
+                self.ov.log("oye", t)
+                if self.respondiendo:           # ya estaba hecha: callarse y no tirar la cola
+                    self.voz.calla()
+                elif resto and normaliza(resto).startswith("no"):
+                    self.corrige(resto)         # la corrección va antes que lo encolado
+                    return
+                else:
+                    self.para()
+                self.abre()
+                if resto:
+                    self.cola.put(resto)
+                return
+            # Un «no», «vale», «sigue», «gracias» o una palabra suelta no son un encargo.
+            if no_suelto(t) or SOLO_CORTE.fullmatch(normaliza(t)) or ADIOS.fullmatch(normaliza(t)) \
+                    or SIGUE.fullmatch(palabras(t)) or es_si(t) and len(palabras(t).split()) <= 2 \
+                    or len(palabras(t).split()) < 2 and not rapidas.intenta(t, None):
+                self.ov.log("oye", f"{t}  (sigo con lo mío; di «para» para cortarme)")
+                return
+            if self.actual and not self.respondiendo and not self.h.actuado and not self.voz.hablando and self.cola.empty() \
                     and desde - anterior < self.cfg["voz"]["silencio_s"]:
                 junto = f"{self.actual.rstrip(' .…')} {t}"      # no había terminado de hablar: se junta
                 self.fusion = True
@@ -506,19 +527,9 @@ class Nucleo:
                 self.abre()
                 self.cola.put(junto)
                 return
-            if resto is None and CONTINUA.match(normaliza(t)):
-                self.ov.log("oye", f"{t}  (enseguida)")
-                self.cola.put(t)                # «...y busca gatos»: a continuación
-                return
-            if resto is None:
-                self.ov.log("oye", f"{t}  (sigo con lo mío; di «para» para cortarme)")
-                return
-            self.ov.log("oye", t)
-            self.para()
-            self.abre()
-            if resto:
-                self.cola.put(resto)
-            return
+            if self.voz.pausada:
+                self.voz.calla()                # en pausa bloquearía la cola
+            self.ov.log("oye", f"{t}  (en cola)")
         self.cortado = False
         if ADIOS.fullmatch(normaliza(t)):
             self.ov.log("oye", t)
@@ -578,6 +589,16 @@ class Nucleo:
         self.local.corta()
         self.claude.corta()
 
+    def corrige(self, orden):
+        """Corta la tarea en curso y aplica la corrección, sin perder lo que esperaba turno."""
+        espera = []
+        while not self.cola.empty():
+            espera.append(self.cola.get_nowait())
+        self.para()
+        self.abre()
+        for x in [orden, *espera]:
+            self.cola.put(x)
+
     # ---- salida ----
     def habla(self, trozo):
         """Claude escribe su respuesta: se va diciendo sin esperar al final."""
@@ -594,13 +615,16 @@ class Nucleo:
 
     def di(self, texto):
         l, self.locucion = self.locucion, None
+        tapada = False
         if l:
+            # Callado mientras aún trabajaba: el resultado no se ha oído.
+            tapada = getattr(self.voz, "callado", False)
             if self.cancel.is_set() or not texto:
                 self.voz.calla()
             else:
                 self.ov.log("dice", texto)
             l.termina()
-            if texto and normaliza(texto)[-25:].strip() in normaliza(l.todo):
+            if texto and normaliza(texto)[-25:].strip() in normaliza(l.todo) and not tapada:
                 return                          # ya está dicho
         if texto:
             self.ov.log("dice", texto)
@@ -840,7 +864,7 @@ class Nucleo:
             self.ocupado = True
             self.cancel.clear()
             self.pon_pausa(False)
-            self.falsa = False
+            self.falsa = self.respondiendo = False
             self.h.actuado = self.fusion = False
             self.h.lanzadas = []
             self.por_voz = 0.0
@@ -856,6 +880,7 @@ class Nucleo:
             try:
                 self.actual = "" if isinstance(t, Aviso) else t
                 r = self.da_aviso(t) if isinstance(t, Aviso) else self.procesa(t)
+                self.respondiendo = True
                 self.di(r)
                 self.ov.estado("listo", "Listo")
             except Cancelado:
@@ -892,6 +917,7 @@ class Nucleo:
                     respuesta.put(sin_animo(r))
 
     def cuenta(self, tarea, texto, repetido=False):
+        self.respondiendo = True
         try:
             while self.oido and (self.oido.seg.segundos or self.pensando_frase):       # que acabe de hablar
                 if self.cancel.wait(0.05):
@@ -943,7 +969,7 @@ class Nucleo:
         op = m.get("op")
         if op == "di":
             if self.voz and self.voz.pausada:
-                self.para()             # una orden nueva sustituye a lo que estaba en pausa
+                self.voz.calla()        # en pausa bloquearía la cola; la tarea sigue
             q = queue.Queue()
             self.cola.put((m["texto"], q))
             return {"texto": q.get()}
