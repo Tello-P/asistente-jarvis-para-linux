@@ -11,13 +11,15 @@ import time
 
 from . import claude as _claude
 from .config import Cancelado, sin_animo
-from .herramientas import Herramientas
+from .herramientas import Herramientas, fecha
 
 ACTIVAS = ("en cola", "trabajando")
 RECIENTES = 6           # acabados que se recuerdan, para preguntar por ellos o retomarlos
 
 CIERRE = re.compile(r"\s*\[\[\s*(hecho|pregunta|impedido)\b[^\]]*\]\]\s*", re.I)
 RENDIDO = re.compile(r"He llegado al límite de pasos|Me he quedado atascado")       # lo que dicen nube.py y local.py
+REPASO = re.compile(r"\s*\[\[\s*(igual|cambia|nada)\s*\]\]\s*", re.I)
+REPASO_S = 25           # segundos como mucho para repasar un aviso antes de decirlo
 EMPUJONES = 2           # veces que se le manda rematar antes de dar por bueno lo que diga
 
 
@@ -40,7 +42,9 @@ class Tarea:
     fin = None                  # cómo dice que ha acabado: hecho, pregunta o impedido
     exige = False               # la ha resuelto Claude, que sí sabe cerrar con la marca
     empujon = ""                # lo que le falta para darla por terminada
-    recuerda = ()               # cuándo volver a decir la pregunta si no contesta
+    recuerda = None             # cuándo volver a decir la pregunta si no contesta
+    vista = 0.0                 # cuándo se escribió el resultado: desde entonces puede haber cambiado
+    retomada = False            # otra tarea ha seguido con ella: lo que dijera ya no vale
 
     def __init__(self, orden, titulo, sitio="fondo", **mas):
         self.id, self.orden, self.titulo, self.sitio = next(self.num), orden, titulo[:60], sitio
@@ -257,7 +261,7 @@ class Tareas:
             r = f"He parado porque ha movido usted el ratón: «{t.titulo}» se queda a medias" \
                 + (", y lo que esperaba turno también" if otras else "") + ". ¿Sigo con ello?"
         with t.lock:
-            t.resultado, t.estado = r or "", estado
+            t.resultado, t.estado, t.vista = r or "", estado, time.time()
             avisa = (estado != "parada" or soltada) and not t.recogida and (r or not hace)
             t.acabada.set()
         if con_turno and t.sitio != "pantalla":
@@ -317,7 +321,42 @@ class Tareas:
                 return t
         return self.retoma(t, texto)
 
+    def revisa(self, t, texto):
+        """Comprueba si lo que se iba a decir de un encargo sigue siendo cierto. Devuelve (igual|cambia|nada, texto nuevo);
+        lanza una excepción si no ha podido saberlo. No toca nada: sus herramientas solo miran."""
+        from .escritorio import Escritorio
+        n, cancel, ov = self.n, threading.Event(), Aviso(t, lambda: None)
+        try:                            # ojos propios: los otros pueden estar en uso
+            esc = Escritorio(n.cfg["pantalla"], n.ov, cancel)
+        except Exception:
+            esc = None
+        h = Herramientas(n.cfg, esc, ov, n.mem, lambda m, d: False, cancel, n, papel="revisa")
+        c = _claude.Claude({**n.cfg["claude"], "esfuerzo": "low", "modelo_dificil": ""}, ov, cancel, h, n.permisos, papel="revisa")
+        hace = time.time() - t.vista
+        charla = "\n".join(f"{'Usuario' if r == 'usuario' else 'Jarvis'}: {x[:300]}" for _, r, x in n.mem.ultimos(6, hace + 60))
+        pide = (f"[Ahora: {fecha(time.time())}. El aviso se escribió hace {hace:.0f} segundos.]\n[Encargo: {t.orden[:600]}]\n"
+                f"[Pasos que se hicieron:\n" + "\n".join(x[:150] for x in t.hechos()[-8:]) + "]\n"
+                f"[Se ha hablado en este rato:\n{charla or 'nada'}]\n[Encargos:\n{self.fichas()}]\n\nAviso que se va a decir:\n{texto}")
+        reloj = threading.Timer(REPASO_S, cancel.set)
+        reloj.start()
+        try:
+            r = c.principal(lambda nueva: pide)
+        finally:
+            reloj.cancel()
+            c.cierra()
+            h.suelta()
+            if esc:
+                if esc.acc:
+                    esc.acc.kill()
+                esc.d.close()
+        m = REPASO.search(r)
+        nuevo = REPASO.sub(" ", r).strip()
+        if not m or m[1].lower() == "cambia" and not nuevo:
+            raise ValueError("el repaso no ha dicho nada claro")
+        return m[1].lower(), nuevo
+
     def retoma(self, t, texto=""):
+        t.retomada = True
         t.acabada.wait(5)               # que suelte lo que tenga antes de copiar por dónde iba
         nueva = self.lanza(t.orden, t.titulo, sitio=t.sitio, opus=t.opus, privada=t.privada, con_claude=t.con_claude, sesion=t.sesion,
                            previos=t.hechos(), correcciones=t.correcciones + [texto or "Sigue por donde ibas."])

@@ -114,6 +114,7 @@ ESQUEMAS = _esquemas()
 ENCARGAR = {"en_pantalla", "segundo_plano", "corregir_tarea", "parar_tarea"}
 DEL_COORDINADOR = ENCARGAR | {"recordar", "olvidar", "avisar", "avisos", "quitar_aviso", "buscar_memoria", "pasar_a_opus"}
 SOLO_CLAUDE = {"pasar_a_opus"}
+REVISAN = {"ver_pantalla", "captura", "ventanas", "comando", "web_abrir", "web_leer", "buscar_memoria"}      # quien repasa un aviso solo mira
 SIN_EFECTO = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "web_leer", "progreso", "pasar_a_opus", "esperar", "avisos"}
 PANTALLA = {"ver_pantalla", "pasos", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3", "esperar"}
 CON_VISTA = {"clic", "escribir", "pasos", "abrir"}      # devuelven también cómo queda la ventana
@@ -129,7 +130,7 @@ MINIMO = 10             # bloques de 8x8 que tienen que cambiar para que cuente
 
 class Herramientas:
     def __init__(self, cfg, esc, ov, mem, confirmar, cancel, nucleo=None, tarea=None, papel=None):
-        """papel: "coordinador" (habla y encarga), "pantalla" (la del usuario) o "fondo" (la virtual).
+        """papel: "coordinador" (habla y encarga), "pantalla" (la del usuario), "fondo" (la virtual) o "revisa" (solo mira).
         tarea: el encargo que las usa; de él sale el papel si no se dice."""
         self.n, self.tarea = nucleo, tarea
         self.papel = papel or (getattr(tarea, "sitio", "fondo") if tarea else "pantalla")
@@ -152,6 +153,8 @@ class Herramientas:
         self.proc = None
 
     def lista(self, claude=False):
+        if self.papel == "revisa":
+            return {k: v for k, v in ESQUEMAS.items() if k in REVISAN}
         fuera = set(ESQUEMAS) - DEL_COORDINADOR if self.papel == "coordinador" else set(ENCARGAR)
         if not self.tarea:
             fuera = fuera | {"progreso"}
@@ -181,6 +184,8 @@ class Herramientas:
         directa: la pide el propio programa, no un modelo."""
         if not directa and nombre not in self.lista("claude" if claude else nube):
             return f"Error: no existe la herramienta {nombre}", None
+        if self.papel == "revisa" and nombre == "comando" and (m := politica.riesgo_comando(str((args or {}).get("cmd", "")))):
+            return f"Error: aquí solo se puede mirar, con comandos sencillos de lectura; ese {m}", None
         if self.papel == "coordinador" and nombre not in SIN_EFECTO and not directa and self.n:
             self.n.asienta(0)           # que no encargue media frase
         vuelta = self.vuelta

@@ -91,6 +91,8 @@ El Jarvis con el que hablas es el **coordinador**: no toca nada, reparte. Cada c
 - **Pregunta**: no puede seguir sin ti. Te la lee entera, deja el micro abierto 2 minutos y, si no contestas, la repite a los 2 minutos y medio y a los 10.
 - **Impedido**: ha probado dos vías y no se puede. Dice qué falta y por qué; con «sigue» lo retoma.
 
+Si lo que iba a decirte ha esperado más de 10 segundos (estabas hablando, había otro aviso delante…), antes de decirlo comprueba que siga siendo cierto: lo actualiza, o lo descarta si ya no hace falta. En ese repaso solo mira, no toca nada, y lo descartado queda en el panel. Si no puede comprobarlo, te dice de hace cuánto es.
+
 Si mueves el ratón y lo suelta, si algo falla o si se apaga con algo a medias, también lo dice, y al encenderse te pregunta si sigue. No hay límite de tiempo: si Claude se queda colgado 5 minutos (`sin_respuesta_min`), retoma la tarea donde iba.
 
 ## Segundo plano

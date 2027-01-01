@@ -26,7 +26,7 @@ from .nube import NoDisponible, Nube, nota
 from .politica import normaliza
 from .quien import Quien
 from .recetas import Recetas
-from .tareas import Tareas
+from .tareas import Tarea, Tareas
 from .virtual import Virtual
 from .voz import Dicho
 
@@ -101,6 +101,7 @@ def suena_a(t, dicho):
 
 RECUERDA = (150, 600)       # segundos tras los que repite la pregunta de un encargo si nadie contesta
 ESPERA_RESPUESTA = 120      # segundos con el micro abierto tras esa pregunta
+FRESCO = 10                 # segundos que se da por bueno lo que iba a decir de un encargo; después lo comprueba antes
 LARGA = 12          # palabras: quien lleva tantas suele hacer pausas para pensar
 VOLUMEN = 0.02      # voz normal cerca del micro, hasta conocer la del usuario
 PRIVADO = re.compile(r"\s*(?:(?:oye |hey )?jarvis[\s,.]*)?(?:en local|modo local|en privado)\b[\s,:.]*", re.I)
@@ -1170,7 +1171,44 @@ class Nucleo:
             self.notifica(texto)
         self.ov.estado("listo", "Error")
 
-    def cuenta(self, tarea, texto, repetido=False):
+    def vigencia(self, tarea, visto, vueltas):
+        """¿Vale aún lo que se iba a decir de un encargo? "" sí; "sobra", "mirar" (hay que comprobarlo) o "vieja" (no se puede)."""
+        if not isinstance(tarea, Tarea) or not tarea.vista:
+            return ""
+        if tarea.retomada or tarea.fin == "descartado":
+            return "sobra"
+        if tarea.estado == "parada" or time.time() - (visto or tarea.vista) < FRESCO:
+            return ""
+        return "vieja" if tarea.privada or vueltas >= 2 or not self.claude.lista() else "mirar"
+
+    def repasa(self, tarea, texto, repetido, vueltas):
+        """Comprueba un aviso que ha esperado y lo devuelve a la cola puesto al día, o lo descarta. Va aparte: mientras, se le puede hablar."""
+        visto = time.time()
+        try:
+            que, nuevo = self.tareas.revisa(tarea, texto)
+            visto = time.time()
+            if que == "nada":
+                return self.sobra(tarea, texto, repetido)
+            if que == "cambia":
+                self.ov.log("hace", "Ha cambiado: actualizo lo que iba a decir")
+                texto, repetido, tarea.resultado = nuevo, False, nuevo
+                if tarea.fin == "pregunta" and not sin_animo(nuevo).rstrip().endswith("?"):
+                    tarea.fin = "hecho"
+        except (Exception, Cancelado) as e:
+            print("repaso:", repr(e), file=sys.stderr, flush=True)
+            visto, vueltas = 0.0, 9             # no se ha podido: lo dice, avisando de cuándo es
+        self.cola.put(("aviso", tarea, texto, repetido, visto, vueltas + 1))
+
+    def sobra(self, tarea, texto, repetido):
+        """Lo que iba a decir ya no hace falta. Queda en el panel, y el coordinador lo sabe por si se le pregunta."""
+        tarea.recuerda = []
+        if tarea.fin == "pregunta":
+            tarea.fin = "hecho"
+        self.ov.log("hace", f"Ya no hace falta decirlo: {sin_animo(texto)[:200]}")
+        if not repetido and not tarea.privada:
+            self.mem.turno(f"[encargo] {tarea.orden}", "[No se ha dicho en voz alta porque ya no hacía falta] " + sin_animo(texto))
+
+    def cuenta(self, tarea, texto, repetido=False, visto=0.0, vueltas=0):
         self.respondiendo = True
         try:
             # Que acabe de hablar, también si solo ha hecho una pausa.
@@ -1178,14 +1216,25 @@ class Nucleo:
                 if self.cancel.wait(0.05):
                     break
             if self.oido and any(isinstance(x, tuple) and x[0] == "voz" for x in list(self.cola.queue)):
-                self.cola.put(("aviso", tarea, texto, repetido))        # primero, lo que acaba de decir
+                self.cola.put(("aviso", tarea, texto, repetido, visto, vueltas))        # primero, lo que acaba de decir
                 return
+            que = self.vigencia(tarea, visto, vueltas)
+            if que in ("sobra", "mirar"):
+                if que == "sobra":
+                    self.sobra(tarea, texto, repetido)
+                else:
+                    threading.Thread(target=self.repasa, args=(tarea, texto, repetido, vueltas), daemon=True).start()
+                texto = ""
+                return
+            hace = int(time.time() - (visto or tarea.vista)) // 60 if que == "vieja" else 0
+            if hace and not repetido:
+                texto = f"Esto es de hace {hace} minuto{'s' * (hace > 1)} y puede haber cambiado. {texto}"
             if not repetido and not getattr(tarea, "privada", False):
                 self.mem.turno(f"[encargo] {tarea.orden}", sin_animo(texto) or "Hecho.")
             self.di(texto)
             if texto and not repetido and self.cortado and self.voz.fin - self.voz.desde < 1.5:
                 self.cola.put(("aviso", tarea, texto, True))        # no ha llegado a oírse
-            if not repetido and getattr(tarea, "fin", None) == "pregunta":
+            if not repetido and getattr(tarea, "fin", None) == "pregunta" and getattr(tarea, "recuerda", None) is None:
                 tarea.recuerda = [time.time() + s for s in RECUERDA]
         except Exception as e:
             print("aviso:", repr(e), file=sys.stderr, flush=True)
@@ -1193,7 +1242,7 @@ class Nucleo:
             if self.oido and not self.silenciado and not self.terminada and sin_animo(texto or "").rstrip().endswith("?"):
                 self.abierta = True             # pregunta algo: puede contestar sin decir el nombre
             if self.abierta:
-                self.abre(ESPERA_RESPUESTA if getattr(tarea, "fin", None) == "pregunta" else 0)
+                self.abre(ESPERA_RESPUESTA if texto and getattr(tarea, "fin", None) == "pregunta" else 0)
             else:
                 self.ov.estado("listo", "Listo")
             self.cortado = self.ocupado = False
