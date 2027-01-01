@@ -13,7 +13,7 @@ DICCIONARIO = {
     "software": "sófuer", "hardware": "járduer", "claude": "Clod", "gemini": "Yéminai", "sonnet": "Sónet", "jarvis": "Yárvis",
     "docker": "Dóker", "javascript": "Yávascript", "excel": "Éxel", "powerpoint": "Páuerpoint", "outlook": "Áutluk",
     "amazon": "Ámazon", "discord": "Díscord", "reddit": "Rédit", "podcast": "pódcast", "playlist": "pléilist", "link": "linc",
-    "bluetooth": "blutúz", "router": "rúter", "backup": "bácap", "commit": "cómit", "vscode": "uve ese code", "bug": "bag",
+    "bluetooth": "blutúz", "ctrl": "control", "router": "rúter", "backup": "bácap", "commit": "cómit", "vscode": "uve ese code", "bug": "bag",
 }
 SIGLAS = {"cpu": "cepeú", "gpu": "gepeú", "ram": "ram", "pdf": "pedeefe", "pdfs": "pedeefes", "usb": "u ese be", "url": "u erre ele", "ip": "i pe",
           "html": "hache te eme ele", "ssd": "ese ese de", "tv": "tele", "pc": "pecé", "ok": "oquéi", "dni": "deneí", "sql": "ese cu ele"}
@@ -27,6 +27,9 @@ FEMENINO = {"libras", "horas"}
 MESES = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
 _N = r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?"
 _U = "|".join(sorted(map(re.escape, UNIDADES), key=len, reverse=True))
+# F1 a F12, solas o pegadas a otra tecla («Ctrl+F6»); no «f5.6» ni «F16».
+_F = r"(?:F[ -]?|f)(1[0-2]|[1-9])(?![\w°º]|[.,]\d)"
+TECLA = re.compile(r"(?<![\w°º])" + _F)
 NOTA = re.compile(r"\s*\[\[\s*voz\s*:(.*?)\]\]\s*", re.S | re.I)
 APRENDIDO = DATOS / "pronunciacion.json"
 
@@ -90,6 +93,14 @@ def _sigla(m):
     return s
 
 
+def teclas(t):
+    """«F6» → «efe seis», «Alt-F4» → «Alt más efe cuatro», «F1-F12» → «efe uno a efe doce»."""
+    t = re.sub(rf"({TECLA.pattern})\s?[-–]\s?(?={_F})", r"\1 a ", t)
+    t = re.sub(rf"({TECLA.pattern})\s?/\s?(?={_F})", r"\1, ", t)
+    t = re.sub(rf"(?<=[^\W\d])[-+](?={_F})", " más ", t)
+    return TECLA.sub(lambda m: f"efe {letra(m[1])}", t)
+
+
 class Pronuncia:
     """Diccionario propio + el del usuario ([pronunciacion]) + lo que el cerebro ha ido enseñando."""
     def __init__(self, usuario=None):
@@ -113,7 +124,7 @@ class Pronuncia:
         return NOTA.sub(" ", texto).strip()
 
     def __call__(self, t):
-        t = NOTA.sub(" ", t)
+        t = teclas(NOTA.sub(" ", t))
         t = re.sub(r"\b([\w.+-]+)@([\w-]+(?:\.[\w-]+)+)", lambda m: f"{m[1]} arroba {m[2]}".replace(".", " punto "), t)
         t = re.sub(r"(?<!\w)(?:~|/home/\w+)?/([\w.áéíóúñ/-]+)", lambda m: ", ".join(p for p in m[1].split("/") if p), t)
         t = re.sub(r"\b[\wáéíóúñ-]+\.(pdf|txt|png|jpg|docx?|xlsx?|zip|py|toml|mp3|mp4)\b", lambda m: m[0].replace(".", " punto ").replace("_", " "), t, flags=re.I)

@@ -37,3 +37,26 @@ def test_la_nota_no_se_dice():
         l(t)
     l.termina()
     assert dichas == ["Kubernetes está en marcha, señor."]
+
+
+@pytest.mark.parametrize("a,b", [
+    *((f"Pulse F{i}.", f"Pulse efe {n}.") for i, n in enumerate("uno dos tres cuatro cinco seis siete ocho nueve diez once doce".split(), 1)),
+    ("f6", "efe seis"), ("«F6»", "«efe seis»"), ("Ctrl+F6", "control más efe seis"), ("$mod+F12", "$mod más efe doce"), ("Windows + F6:", "Uíndous más efe seis:"),
+    ("Alt-F4", "Alt más efe cuatro"), ("F6/F7", "efe seis, efe siete"), ("F1-F12", "efe uno a efe doce"), ("F1 a F12", "efe uno a efe doce"),
+    ("F3, F4 y F5", "efe tres, efe cuatro y efe cinco"), ("F-6", "efe seis"), ("F 6", "efe seis"),
+    ("un F16", "un F16"), ("PDF 6", "pedeefe seis"), ("tema_f6", "tema_f6")])
+def test_teclas_de_funcion(a, b, tmp_path, monkeypatch):
+    monkeypatch.setattr(habla, "APRENDIDO", tmp_path / "p.json")     # sin que nadie se lo haya enseñado
+    assert Pronuncia()(a) == b
+
+
+def test_teclas_en_el_resultado_de_un_encargo(tmp_path, monkeypatch):
+    """Se lee tal cual, sin pasar por el cerebro: la regla tiene que estar en la voz."""
+    from types import SimpleNamespace as S
+    from jarvis.voz import Voz
+    monkeypatch.setattr(habla, "APRENDIDO", tmp_path / "p.json")
+    v, oido = Voz.__new__(Voz), []
+    v.cfg, v.pronuncia, v.callado, v.texto = {"hablar_max": 0}, Pronuncia(), False, ""
+    v.v = lambda frase: oido.append(frase) or iter(())
+    list(v._genera(v._frases("Hecho, señor. El micro se silencia con **Ctrl+F6** o `F6`.")))
+    assert " ".join(x.strip() for x in oido) == "Hecho, señor. El micro se silencia con control más efe seis o efe seis."
