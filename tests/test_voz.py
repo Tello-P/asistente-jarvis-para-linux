@@ -102,3 +102,15 @@ def test_baja_la_musica_al_hablar_y_la_deja_como_estaba(monkeypatch):
     assert puestos[1:] == [["1", "60000", "40000"]]
     V.Atenuador(100).baja()
     assert len(puestos) == 2
+
+
+def test_la_voz_elegida_es_la_de_fabrica():
+    """Michael, sin agudizar y a 1.15: la eligió el usuario el 30/12/2026. Una instalación nueva tiene que sonar igual."""
+    import tomllib
+    from pathlib import Path
+    elegida = {"motor": "pocket", "pocket": "michael", "tono": 0, "velocidad": 1.15, "voz_muestra": ""}
+    assert {k: config.DEFECTO["voz"][k] for k in elegida} == elegida
+    ejemplo = (Path(config.__file__).parents[1] / "config.ejemplo.toml").read_text()
+    for k in ("pocket", "tono", "velocidad"):
+        linea = next(l for l in ejemplo.splitlines() if l.startswith(f"# {k} = "))      # la primera es la de [voz]
+        assert tomllib.loads(linea[2:])[k] == elegida[k]

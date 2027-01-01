@@ -54,9 +54,9 @@ DEFECTO = {
         "interrumpir": True,    # False = la voz de la habitación no le corta: solo «hey Jarvis» o los atajos
         "dormir_min": 20,       # minutos sin usarse para soltar la memoria del transcriptor; 0 = nunca
         "motor": "pocket",      # voz de Jarvis: "pocket" (natural) o "piper" (ligera; también es la reserva)
-        "pocket": "charles",    # charles, paul, george, peter_yearsley, stuart_bell, javert, michael...
-        "velocidad": 1.1,
-        "tono": 2,              # semitonos: más = más agudo, pero por encima de 2 cuesta entenderle
+        "pocket": "michael",    # michael, charles, paul, george, peter_yearsley, stuart_bell, javert...
+        "velocidad": 1.15,
+        "tono": 0,              # semitonos: 0 = el original; más = más agudo, pero por encima de 2 cuesta entenderle
         "expresividad": 1.0,    # 0.7 = más formal; por encima de 1.1 se come palabras
         "piper": "es_ES-davefx-medium",
         "piper_hablante": 0,    # algunas voces traen varias personas (sharvard: 0 hombre, 1 mujer)
