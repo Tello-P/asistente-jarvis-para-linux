@@ -18,6 +18,13 @@ def sin_animo(t):
     return ANIMO.sub("", t) if t else t
 
 
+def con_animos(v):
+    """¿La voz elegida cambia de tono según la frase? `v`: la sección [voz]."""
+    if v["voz_muestra"]:
+        return bool(v["voz_animos"])
+    return v["animos"] and v["motor"] == "pocket" and v["pocket"] == "michael"
+
+
 # Cómo habla, sea cual sea el modelo que conteste.
 CARACTER = """
 - Las órdenes llegan por un transcriptor de voz que se equivoca. Lee por el sonido y el sentido, no al pie de la letra: «Facebook», «fake box» o «fire box» en «abre…» suelen ser Firefox; «Candis» o «Harris» al principio, Jarvis. Si se te da otra versión del mismo audio, combina las dos.
@@ -39,7 +46,7 @@ ACABAR = """
 - Termina siempre la respuesta final con una de estas marcas, que no se lee: [[hecho]] si está entero y lo has comprobado; [[pregunta]] si no puedes seguir sin una respuesta suya; [[impedido]] si no se puede. Con las dos últimas di qué está hecho, qué falta y por qué.
 - Si preguntas, una sola pregunta, corta y que se entienda de oído. Lo que puedas decidir tú con sentido común, decídelo y dilo."""
 
-# Solo si hay varias voces (`voz_animos`).
+# Solo si la voz cambia de tono según el ánimo (`con_animos`).
 ENTONACION = """
 - Entonación: empieza siempre la respuesta final con el ánimo con que debe sonar, entre corchetes, y vuelve a marcarlo donde cambie: [normal] para casi todo, [bien] buenas noticias, [mal] malas noticias y consuelo, [serio] errores, riesgos y permisos. La marca no se lee ni se ve; no la menciones."""
 
@@ -65,7 +72,8 @@ DEFECTO = {
         "pocket": "michael",    # michael, charles, paul, george, peter_yearsley, stuart_bell, javert...
         "velocidad": 1.15,
         "tono": 0,              # semitonos: 0 = el original; más = más agudo, pero por encima de 2 cuesta entenderle
-        "expresividad": 1.0,    # 0.7 = más formal; por encima de 1.1 se come palabras
+        "animos": True,         # Michael cambia de entonación según la frase (normal, bien, mal, serio); False = siempre igual
+        "expresividad": 0.8,    # 0.7 = más formal; por encima de 1.1 se come palabras
         "piper": "es_ES-davefx-medium",
         "piper_hablante": 0,    # algunas voces traen varias personas (sharvard: 0 hombre, 1 mujer)
         "voz_muestra": "",      # grabación .wav que imitar o voz de pocket-tts; vacío = la de `motor`

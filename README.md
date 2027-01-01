@@ -149,6 +149,7 @@ Para la segunda, exporta esas dos variables en el lanzador `~/.local/bin/jarvis`
 
 - **Se corta solo al hablar:** `$mod+F8`, baja los altavoces o usa auriculares. Si el sonido va mal, `cancelar_eco = false`.
 - **La voz no se entiende:** baja `tono` (0 = el original) o `velocidad`. Si dice mal una palabra, añádela en `[pronunciacion]`.
+- **Entonación:** Michael cambia de tono según lo que dice (normal, buena noticia, mala noticia, serio); con `animos = false` habla siempre igual. Las referencias están en `jarvis/animos/`, hechas a partir de la voz p360 de [VCTK](https://datashare.ed.ac.uk/handle/10283/3443) (CC BY 4.0).
 - **Otra voz:** cambia `pocket`, o usa `voz_muestra`, que imita una grabación. Usa solo voces que tengas permiso para imitar.
 - **Chrome/Chromium:** ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
 - **Memoria RAM:** Jarvis ocupa unos 3 GB con los transcriptores cargados. `oido = "parakeet"` gasta 1 GB menos y falla algo más. A los 20 minutos sin uso suelta los transcriptores (`dormir_min`).

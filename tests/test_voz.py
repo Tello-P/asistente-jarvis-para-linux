@@ -108,9 +108,59 @@ def test_la_voz_elegida_es_la_de_fabrica():
     """Michael, sin agudizar y a 1.15: la eligió el usuario el 30/12/2026. Una instalación nueva tiene que sonar igual."""
     import tomllib
     from pathlib import Path
-    elegida = {"motor": "pocket", "pocket": "michael", "tono": 0, "velocidad": 1.15, "voz_muestra": ""}
+    elegida = {"motor": "pocket", "pocket": "michael", "tono": 0, "velocidad": 1.15, "voz_muestra": "", "animos": True}
     assert {k: config.DEFECTO["voz"][k] for k in elegida} == elegida
     ejemplo = (Path(config.__file__).parents[1] / "config.ejemplo.toml").read_text()
-    for k in ("pocket", "tono", "velocidad"):
+    assert config.con_animos(config.DEFECTO["voz"])         # con ánimos: la eligió el 1/1/2027
+    for k in ("pocket", "tono", "velocidad", "animos"):
         linea = next(l for l in ejemplo.splitlines() if l.startswith(f"# {k} = "))      # la primera es la de [voz]
         assert tomllib.loads(linea[2:])[k] == elegida[k]
+
+
+def _habla(frases, animos=True):
+    from types import SimpleNamespace as S
+    oido = []
+
+    class V:
+        def __call__(self, f):
+            oido.append(f)
+            return iter(())
+    v = voz.Voz.__new__(voz.Voz)
+    v.cfg, v.pronuncia, v.callado, v.texto, v.v = {"hablar_max": 0}, lambda t: t, False, "", V()
+    v.v.animos = animos
+    list(v._genera(v._frases(frases) if isinstance(frases, str) else frases))
+    return oido, v.texto
+
+
+def test_el_animo_dura_hasta_la_siguiente_marca():
+    """Igual si llega de una vez (encargos) que por frases, mientras lo escribe."""
+    t = "Buenas tardes, señor. [mal] Lo siento mucho, señor. No he podido abrirlo. [bien] Pero hay una copia."
+    esperado = ["Buenas tardes, señor.", "[mal] Lo siento mucho, señor.", "[mal] No he podido abrirlo.", "[mal] [bien] Pero hay una copia."]
+    assert _habla(t)[0] == esperado == _habla(iter(esperado[:2] + ["No he podido abrirlo.", "[bien] Pero hay una copia."]))[0]
+    from jarvis.clon import partes
+    assert [partes(f) for f in esperado][1:] == [[("mal", "Lo siento mucho, señor.")], [("mal", "No he podido abrirlo.")], [("bien", "Pero hay una copia.")]]
+    assert "[" not in _habla(t)[1]                          # lo que compara para no oírse a sí mismo
+    assert _habla("[serio]")[0] == [] and _habla(t, None)[0][1] == "Lo siento mucho, señor."
+
+
+def test_con_animos_solo_la_voz_que_los_tiene():
+    v = config.DEFECTO["voz"]
+    for cambio, hay in (({}, True), ({"animos": False}, False), ({"pocket": "charles"}, False), ({"motor": "piper"}, False),
+                        ({"voz_muestra": "x.wav"}, False), ({"voz_muestra": "x.wav", "voz_animos": {"mal": "y.wav"}}, True)):
+        assert bool(config.con_animos({**v, **cambio})) == hay, cambio
+
+
+def test_las_referencias_de_michael_estan_enteras():
+    pytest.importorskip("safetensors")
+    pytest.importorskip("torch")
+    estados = {a: voz.Pocket._estado(a) for a in ("normal", "bien", "mal", "serio")}
+    for e in estados.values():
+        assert e.keys() == estados["normal"].keys() and all(t.isfinite().all() for m in e.values() for t in m.values())
+
+
+def test_la_marca_no_sale_en_la_notificacion(monkeypatch):
+    from jarvis import nucleo
+    puesto = []
+    monkeypatch.setattr(nucleo.subprocess, "run", lambda a, **k: puesto.append(a[-1]))
+    nucleo.Nucleo.notifica("[mal] Lo siento, señor.")
+    assert puesto == ["Lo siento, señor."]

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import CONFIG, DATOS, sin_animo
+from .config import ANIMO, CONFIG, DATOS, con_animos, sin_animo
 
 CLAVE_VOZ = CONFIG.parent / "clave-voz"
 
@@ -466,7 +466,8 @@ VOCES_POCKET = ("charles", "paul", "george", "michael", "peter_yearsley", "stuar
 
 
 class Pocket:
-    """Pocket TTS (Kyutai): habla mientras genera. Voces del catálogo del modelo, con licencia libre."""
+    """Pocket TTS (Kyutai): habla mientras genera. Voces del catálogo del modelo, con licencia libre.
+    Michael trae además cuatro referencias suyas en español, una por ánimo (`animos/`): el modelo copia su entonación."""
     def __init__(self, cfg):
         os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
         import torch
@@ -474,8 +475,10 @@ class Pocket:
         if cfg["pocket"] not in VOCES_POCKET:
             raise ValueError(f"voz desconocida «{cfg['pocket']}»; elige una de: {', '.join(VOCES_POCKET)}")
         torch.set_num_threads(4)
-        self.m = TTSModel.load_model(language="spanish", temp=cfg["expresividad"])
-        self.estado = self.m.get_state_for_audio_prompt(cfg["pocket"])
+        self.m = TTSModel.load_model(language="spanish", temp=cfg["expresividad"], quantize=True)      # int8: empieza antes y gasta menos
+        self.animos = con_animos(cfg)
+        self.estados = {a: self._estado(a) for a in ("normal", "bien", "mal", "serio")} if self.animos else \
+            {"normal": self.m.get_state_for_audio_prompt(cfg["pocket"])}
         self.hz = self.m.sample_rate
         self.ritmo = cfg["velocidad"]
         v, tono = cfg["velocidad"], 2 ** (cfg["tono"] / 12)
@@ -487,9 +490,20 @@ class Pocket:
             self.filtro = f"{pausas},asetrate={round(self.hz * tono)},aresample={self.hz},atempo={v / tono:.3f}"
         self.filtro += ",volume=23dB,alimiter=limit=0.95:attack=5:release=80:level=false"     # sale floja: la sube sin saturar
 
+    @staticmethod
+    def _estado(animo):
+        from safetensors.torch import load_file
+        e = {}
+        for k, v in load_file(Path(__file__).with_name("animos") / f"michael-{animo}.safetensors").items():
+            modulo, clave = k.split("/")
+            e.setdefault(modulo, {})[clave] = v.float() if v.is_floating_point() else v     # se guardan a media precisión: ocupan la mitad
+        return e
+
     def __call__(self, frase):
-        for c in self.m.generate_audio_stream(self.estado, frase):
-            yield (c.numpy().clip(-1, 1) * 32767).astype(np.int16).tobytes()
+        from .clon import partes
+        for animo, parte in partes(frase):
+            for c in self.m.generate_audio_stream(self.estados.get(animo, self.estados["normal"]), parte):
+                yield (c.numpy().clip(-1, 1) * 32767).astype(np.int16).tobytes()
 
 
 class Clonada:
@@ -552,21 +566,23 @@ class Voz:
             self.procs, self.entrada, self.activa = [], None, False
 
     def _frases(self, t):
-        """Por frases: así `self.texto` va a la par de lo que suena y no toma por eco lo que diga el usuario.
-        Con varios ánimos va entero, que la marca vale hasta la siguiente."""
-        t = self.limpia(t)
-        return [t] if getattr(self.v, "animos", None) else Locucion.FRASE.sub(r"\1\0", t).split("\0")
+        """Por frases: así `self.texto` va a la par de lo que suena y no toma por eco lo que diga el usuario."""
+        return Locucion.FRASE.sub(r"\1\0", self.limpia(t)).split("\0")
 
     def _genera(self, frases):
         """El audio de cada frase, según se necesita."""
         dicho, tope = 0, self.cfg["hablar_max"]     # 0 = sin límite
+        animo = ""                                  # el de la frase anterior: la marca vale hasta la siguiente
         for frase in frases:
             if self.callado:
                 return
             frase = self.limpia(frase)
             if not getattr(self.v, "animos", None):
                 frase = sin_animo(frase)
-            if not re.search(r"\w", frase):
+            else:
+                frase, marcas = animo + frase.strip(), ANIMO.findall(frase)
+                animo = f"[{marcas[-1].lower()}] " if marcas else animo
+            if not re.search(r"\w", sin_animo(frase)):
                 continue
             ultima = tope and dicho and dicho + len(frase) > tope
             if ultima:

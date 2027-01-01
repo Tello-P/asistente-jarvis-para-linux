@@ -19,7 +19,8 @@
 # pocket = "michael"       # michael, charles, paul, george, peter_yearsley, stuart_bell, javert...
 # velocidad = 1.15
 # tono = 0                 # semitonos; 0 = el original; más = más agudo y cuesta más entenderle
-# expresividad = 1.0       # 0.7 = más formal
+# animos = true            # Michael cambia de entonación según la frase; false = siempre igual
+# expresividad = 0.8       # 0.7 = más formal
 # piper = "es_ES-davefx-medium"   # voz ligera y de reserva: cualquiera de Piper puesta en la carpeta «voces»
 # piper_hablante = 0
 # voz_muestra = "~/voz.wav"    # imita esta grabación, en vez de la voz de «pocket»

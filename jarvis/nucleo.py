@@ -15,7 +15,7 @@ import types
 from . import claude as _claude, local as _local, rapidas
 from .avisos import Avisos
 from .claude import SEGUIR, Claude
-from .config import DATOS, ENTONACION, SOCKET, Cancelado, cargar, sin_animo
+from .config import DATOS, ENTONACION, SOCKET, Cancelado, cargar, con_animos, sin_animo
 from .escritorio import Escritorio, Overlay
 from .habla import NOTA, Pronuncia
 from .herramientas import Herramientas
@@ -173,7 +173,7 @@ class Nucleo:
 
     def __init__(self):
         self.cfg = cargar()
-        if self.cfg["voz"]["voz_animos"]:
+        if con_animos(self.cfg["voz"]):
             for m in (_local, _claude):
                 m.SISTEMA += ENTONACION
                 m.COORDINADOR += ENTONACION
@@ -1086,7 +1086,7 @@ class Nucleo:
     @staticmethod
     def notifica(texto):
         try:
-            subprocess.run(["notify-send", "-u", "critical", "-a", "Jarvis", "Jarvis", texto], timeout=5)
+            subprocess.run(["notify-send", "-u", "critical", "-a", "Jarvis", "Jarvis", sin_animo(texto)], timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             pass                        # sin notificaciones queda la voz y el panel
 
