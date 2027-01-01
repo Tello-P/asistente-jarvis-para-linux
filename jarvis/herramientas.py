@@ -117,6 +117,7 @@ SOLO_CLAUDE = {"pasar_a_opus"}
 SIN_EFECTO = {"ver_pantalla", "captura", "ventanas", "buscar_memoria", "web_leer", "progreso", "pasar_a_opus", "esperar", "avisos"}
 PANTALLA = {"ver_pantalla", "pasos", "captura", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "ventanas", "i3", "esperar"}
 CON_VISTA = {"clic", "escribir", "pasos", "abrir"}      # devuelven también cómo queda la ventana
+MIRAN = {"ver_pantalla", "captura", "ventanas", "esperar", "comando", "web_abrir", "web_leer", "web_clic", "web_descargar"}     # enseñan cómo está todo
 VISUALES = {"pasos", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scroll", "abrir", "i3"}
 
 
@@ -138,6 +139,7 @@ class Herramientas:
         self.lanzadas = []              # tareas de fondo que ha encargado esta orden
         self.diario = []                # lo hecho en esta orden, para aprender recetas
         self.actuado = False            # ¿ha hecho ya algo en esta orden?
+        self.sin_comprobar = False      # lo último que ha hecho no lo ha mirado nadie
         self.cfg, self.esc, self.ov, self.mem = cfg, esc, ov, mem
         self.confirmar, self.cancel = confirmar, cancel
         self.lock = threading.Lock()
@@ -211,10 +213,26 @@ class Herramientas:
             if isinstance(r, str) and not r.startswith("Error") and r != self.NO and nombre != "pasos":
                 self._anota(nombre, args)
             if nombre in CON_VISTA and (claude or nube) and isinstance(r, str) and r != self.NO:
-                r += self._vista()
+                v = self._vista()
+                r += v
+            else:
+                v = ""
+            self._comprobado(nombre, r, v)
             if isinstance(r, str) and r.startswith("Error"):
                 self.ov.log("error", r[:200])
             return r if isinstance(r, tuple) else (r, None)
+
+    def _comprobado(self, nombre, r, vista):
+        """Apunta si, tras lo último que ha tocado, se ha visto cómo queda."""
+        t = r if isinstance(r, str) else ""
+        if t.startswith("Error") or t == self.NO:
+            return
+        if nombre in MIRAN:
+            self.sin_comprobar = False
+        elif nombre in VISUALES:
+            self.sin_comprobar = not vista and not t.startswith("Abierto")
+        elif nombre in ("web_escribir", "web_rellenar"):
+            self.sin_comprobar = not t.startswith("Página")
 
     def _riesgo(self, que, *a, **k):
         """Motivo para preguntar según el nivel de `confirmar`, o None."""
@@ -225,7 +243,11 @@ class Herramientas:
         """True si se puede seguir."""
         if not motivo and self.cfg["seguridad"]["confirmar"] == "siempre":
             motivo = "modo confirmar siempre"
-        return not motivo or self.confirmar(motivo, detalle)
+        if not motivo:
+            return True
+        r = self.confirmar(motivo, detalle)
+        self.NO = self.CALLADO if r is None else type(self).NO
+        return bool(r)
 
     def _anota(self, nombre, args):
         a = {k: v for k, v in args.items() if k != "id"}
@@ -279,6 +301,8 @@ class Herramientas:
             self.n.virtual.duenyo.release()
 
     NO = "El usuario NO lo ha autorizado. No lo intentes de otra forma; pregúntale."
+    CALLADO = ("El usuario no ha contestado a la pregunta, así que NO está autorizado. No lo intentes de otra forma. "
+               "Haz lo demás que no dependa de esto y termina con [[pregunta]], diciendo qué falta y pidiéndole permiso.")
 
     # ---- ver ----
     def _ver_pantalla(self):
@@ -624,7 +648,8 @@ class Herramientas:
                         self.mata()
                         if self.cancel.is_set():
                             raise Cancelado()
-                        return "Error: más de 3 minutos; detenido"
+                        return ("Error: más de 3 minutos; detenido. Si es normal que tarde, repítelo con «nohup … > registro 2>&1 &» "
+                                "y mira el registro hasta que acabe")
         finally:
             self.proc = None
         t = sal.decode(errors="replace").strip()
@@ -847,6 +872,9 @@ class Herramientas:
         if int(id) == 0:
             return f"Parados: {ts.para_todas()}"
         t = ts.numero(int(id))
+        if t and not t.activa and t.fin in ("pregunta", "impedido"):
+            t.fin = "descartado"
+            return f"Descartado «{t.titulo}»: ya no se le recordará"
         if not t or not t.activa:
             return "Error: ese encargo no está en marcha"
         ts.para(t)

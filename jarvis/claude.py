@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from .config import CARACTER, DATOS, Cancelado
+from .config import ACABAR, CARACTER, DATOS, Cancelado
 from .nube import NoDisponible, nota
 from .politica import normaliza
 
@@ -46,7 +46,7 @@ Eres el coordinador: hablas con el usuario y repartes el trabajo. No tienes mano
 ENCARGADO = """
 - Eres un encargado: haces una sola tarea. Con el usuario habla otro Jarvis, el coordinador; tú no conversas. Tu respuesta final se le lee cuando acabas: di qué has hecho o averiguado, sin saludos.
 - Si te falta un dato imprescindible, termina con una pregunta corta; te llegará la respuesta. Si te llega una corrección, sigue desde donde ibas.
-- Usa «progreso» en tareas de varios pasos: es lo que se le cuenta si pregunta cómo va."""
+- Usa «progreso» en tareas de varios pasos: es lo que se le cuenta si pregunta cómo va.""" + ACABAR
 PANTALLA = """
 - Trabajas en la pantalla real del usuario, con su ratón y su teclado: deja las ventanas como estaban salvo lo que pida la tarea."""
 FONDO = """
@@ -60,6 +60,7 @@ SEGUIR = re.compile(r"\b(sigue|sigas|siga|seguir|continu\w+|retom\w+|reanud\w+|t
 RETOMA = """[Esta sesión es tu tarea anterior{como}. Si lo que dice ahora es que sigas o una corrección, retómala: mira cómo está la pantalla y continúa desde ahí hasta terminarla, sin repetir lo ya hecho ni volver a abrir nada. Si es otra cosa, haz solo esa.]
 
 """
+TRAS_CORTE = "[Se ha cortado la conexión a media tarea. Mira cómo está todo y sigue desde ahí hasta terminarla, sin repetir lo ya hecho.]"
 
 
 class Proceso:
@@ -129,6 +130,7 @@ class Claude:
         self.papel, self.habla = papel, habla
         self.apunte = {}                # el encargo, para poder retomarlo tras reiniciar
         self.ultima = None              # la última sesión, para retomarla
+        self.cortada = False            # el último turno acabó porque el proceso se colgó o se cerró
         self.lock = threading.Lock()
         self.proc, self.token = None, None
         self.fue_opus = False           # la última la resolvió Opus: la sesión abierta no la conoce
@@ -233,10 +235,19 @@ class Claude:
         if not p.sesion:
             return
         self.ultima = {**self.apunte, "sesion": p.sesion, "ts": time.time(), "opus": p.opus, "acabada": acabada, "pasos": self.pasos[-15:]}
+        self._guarda()
+
+    def _guarda(self):
         if self.papel == "pantalla":
             f = DATOS / "claude/ultima.json"
             f.touch(mode=0o600)
             f.write_text(json.dumps(self.ultima))
+
+    def descarta(self):
+        """La ha parado el usuario: al encenderse no hay que recordársela (con «sigue» aún se retoma)."""
+        if self.ultima and not self.ultima["acabada"]:
+            self.ultima["parada"] = True
+            self._guarda()
 
     def pendiente(self, texto):
         """La tarea anterior, si lo que dice el usuario parece referirse a ella."""
@@ -269,6 +280,19 @@ class Claude:
             return None
         return r
 
+    def _reintenta(self, r, hechos, inicio):
+        """Si Claude se ha colgado o cerrado a media tarea, la sigue en la misma sesión. Al coordinador no: el usuario está esperando."""
+        for _ in range(2):
+            u = self.ultima
+            if r[0] != "error" or not self.cortada or self.papel == "coordinador" or not u or u["ts"] < inicio:
+                break
+            self.ov.log("claude", f"Se ha cortado ({r[1][:100]}). Lo retomo")
+            otra = self._retoma(u, lambda nueva: TRAS_CORTE + nota(hechos), hechos)
+            if not otra:
+                break
+            r = otra
+        return r
+
     # ---- órdenes ----
     def principal(self, contexto, opus=False, texto="", sesion=None):
         """Responde como cerebro principal. Lanza NoDisponible, con lo ya hecho, si no puede.
@@ -287,6 +311,7 @@ class Claude:
         if not self.ejecutable():
             return "No encuentro Claude Code. Instálalo y ejecuta «claude» una vez para entrar en tu cuenta."
         hechos = self.pasos = []
+        inicio = time.time()
         with self.lock:
             try:
                 pide = tarea if callable(tarea) else lambda nueva: tarea
@@ -298,10 +323,11 @@ class Claude:
                     antes = nota(u["pasos"]) if u else ""       # esa sesión ya no existe: al menos sabe qué hizo
                     p = None if opus else self._listo()
                     r = self._turno(p, pide(opus or not p.turnos) + antes, hechos)
+                r = self._reintenta(r, hechos, inicio)
                 self.fue_opus = opus or r[0] == "opus"
                 if r[0] == "opus":
                     self.ov.log("claude", f"Paso esto a Opus: {r[1]}")
-                    r = self._turno(None, pide(True) + nota(hechos), hechos)
+                    r = self._reintenta(self._turno(None, pide(True) + nota(hechos), hechos), hechos, inicio)
             except OSError as e:
                 r = "error", str(e)
         if r[0] == "bien":
@@ -319,20 +345,25 @@ class Claude:
         self.token = p.token
         self.permisos[p.token] = self.h
         self.ov.estado("claude", f"{quien} está pensando…")
-        fin = time.time() + self.cfg["max_minutos"] * 60
-        terminado = acabada = False
+        limite, vivo = 60 * (1 if self.papel == "coordinador" else self.cfg["sin_respuesta_min"]), time.time()
+        manos = getattr(self.h, "lock", None)           # cogido mientras trabaja una herramienta: entonces no está colgado
+        terminado = acabada = self.cortada = False
         try:
             p.envia({"type": "user", "message": {"role": "user", "content": tarea}})
             p.turnos += 1
             while True:
                 if self.cancel.is_set():
                     raise Cancelado()
-                if time.time() > fin:
-                    return "error", "se ha agotado el tiempo"
                 try:
                     e = p.eventos.get(timeout=0.05)
                 except queue.Empty:
+                    if manos and manos.locked():
+                        vivo = time.time()
+                    elif time.time() - vivo > limite:
+                        self.cortada = True
+                        return "error", "no da señales de vida"
                     continue
+                vivo = time.time()
                 tipo = e.get("type")
                 if e.get("session_id") and e["session_id"] != p.sesion:
                     p.sesion = e["session_id"]
@@ -361,6 +392,7 @@ class Claude:
                         return "bien", e["result"]
                     return "error", str(e.get("result") or e.get("subtype") or "sin respuesta").strip()[:300]
                 elif tipo == "fin":
+                    self.cortada = True
                     return "error", (p.error() or "Claude se ha cerrado").strip()[-300:]
         finally:
             self.token = None

@@ -531,15 +531,13 @@ class Voz:
         t = re.sub(r"```.*?```", " ", t, flags=re.S)
         t = re.sub(r"https?://\S+", "un enlace", t)
         t = re.sub(r"[*_`#>|]", "", t)
-        if len(t) > self.cfg["hablar_max"]:
-            t = t[:self.cfg["hablar_max"]].rsplit(" ", 1)[0] + "… El resto está en pantalla."
         return t.strip()
 
     def decir(self, texto):
         """Bloquea hasta terminar; `calla` lo corta y `pausa` lo deja esperando a `sigue`.
         `texto`: una cadena o frases que van llegando."""
         self.callado, self.activa, self.texto = False, True, ""
-        trozos, audio, pos = self._genera([texto] if isinstance(texto, str) else texto), bytearray(), 0
+        trozos, audio, pos = self._genera(self._frases(texto) if isinstance(texto, str) else texto), bytearray(), 0
         try:
             while not self.callado:
                 if self.pausada:
@@ -553,9 +551,15 @@ class Voz:
             self.calla()
             self.procs, self.entrada, self.activa = [], None, False
 
+    def _frases(self, t):
+        """Por frases: así `self.texto` va a la par de lo que suena y no toma por eco lo que diga el usuario.
+        Con varios ánimos va entero, que la marca vale hasta la siguiente."""
+        t = self.limpia(t)
+        return [t] if getattr(self.v, "animos", None) else Locucion.FRASE.sub(r"\1\0", t).split("\0")
+
     def _genera(self, frases):
         """El audio de cada frase, según se necesita."""
-        dicho = 0
+        dicho, tope = 0, self.cfg["hablar_max"]     # 0 = sin límite
         for frase in frases:
             if self.callado:
                 return
@@ -564,10 +568,10 @@ class Voz:
                 frase = sin_animo(frase)
             if not re.search(r"\w", frase):
                 continue
-            ultima = dicho and dicho + len(frase) > self.cfg["hablar_max"]
+            ultima = tope and dicho and dicho + len(frase) > tope
             if ultima:
                 frase = "El resto está en pantalla."
-            self.texto = f"{self.texto} {sin_animo(frase)}".strip()
+            self.texto = f"{self.texto} {sin_animo(frase)}".strip()[-max(600, len(frase)):]      # lo reciente: lo demás ya no puede ser eco
             yield from self.v(self.pronuncia(frase))
             if ultima:
                 return

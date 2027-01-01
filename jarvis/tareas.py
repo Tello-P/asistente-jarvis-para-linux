@@ -4,16 +4,28 @@ Los de «pantalla» usan el ratón y el teclado del usuario: van de uno en uno y
 Los de «fondo» trabajan sin verse y a la vez."""
 import itertools
 import json
+import re
 import sys
 import threading
 import time
 
 from . import claude as _claude
-from .config import Cancelado
+from .config import Cancelado, sin_animo
 from .herramientas import Herramientas
 
 ACTIVAS = ("en cola", "trabajando")
 RECIENTES = 6           # acabados que se recuerdan, para preguntar por ellos o retomarlos
+
+CIERRE = re.compile(r"\s*\[\[\s*(hecho|pregunta|impedido)\b[^\]]*\]\]\s*", re.I)
+RENDIDO = re.compile(r"He llegado al límite de pasos|Me he quedado atascado")       # lo que dicen nube.py y local.py
+EMPUJONES = 2           # veces que se le manda rematar antes de dar por bueno lo que diga
+
+
+def cierre(texto):
+    """(cómo ha acabado o None, el texto sin la marca)."""
+    marcas = CIERRE.findall(texto or "")
+    limpio = CIERRE.sub(" ", texto or "").strip()
+    return marcas[-1].lower() if marcas else "impedido" if RENDIDO.match(limpio) else None, limpio
 
 
 class Tarea:
@@ -25,6 +37,10 @@ class Tarea:
     recogida = False            # quien la lanzó espera el resultado: no hace falta avisar
     dadas = 0                   # correcciones que ya conoce su cerebro
     sesion = None               # sesión de Claude que retoma
+    fin = None                  # cómo dice que ha acabado: hecho, pregunta o impedido
+    exige = False               # la ha resuelto Claude, que sí sabe cerrar con la marca
+    empujon = ""                # lo que le falta para darla por terminada
+    recuerda = ()               # cuándo volver a decir la pregunta si no contesta
 
     def __init__(self, orden, titulo, sitio="fondo", **mas):
         self.id, self.orden, self.titulo, self.sitio = next(self.num), orden, titulo[:60], sitio
@@ -57,7 +73,8 @@ class Tarea:
         sitio = "en pantalla" if self.sitio == "pantalla" else "en segundo plano"
         if self.privada:
             return f"nº {self.id} (privado) · {sitio} · {self.estado}"
-        l = f"nº {self.id} «{self.titulo}» · {sitio} · {'espera turno' if self.estado == 'en cola' else self.estado}"
+        como = {"pregunta": "sin terminar, espera la respuesta del usuario", "impedido": "sin terminar, no ha podido"}.get(self.fin) if self.estado == "hecha" else None
+        l = f"nº {self.id} «{self.titulo}» · {sitio} · {'espera turno' if self.estado == 'en cola' else como or self.estado}"
         if self.activa:
             if self.estado == "trabajando":
                 l += f" desde hace {int(time.time() - self.desde)} s"
@@ -98,6 +115,7 @@ class Tareas:
         self.n, self.lista = n, []
         self.lock = threading.Lock()
         self.hueco = threading.Semaphore(n.cfg["fondo"]["a_la_vez"])
+        self.apagando = False
 
     def activas(self):
         return [t for t in list(self.lista) if t.activa]
@@ -152,6 +170,40 @@ class Tareas:
         t.h = Herramientas(n.cfg, esc, ov, n.mem, lambda m, d: n.confirmar(m, d, t), t.cancel, n, t)
         return ov
 
+    @staticmethod
+    def _falta(t):
+        """Qué le falta a un encargo para darlo por terminado; vacío si nada."""
+        if t.fin in ("pregunta", "impedido"):
+            return ""
+        if t.h and t.h.sin_comprobar:
+            return ("[Aún no está cerrado: después de lo último que has hecho no has mirado cómo ha quedado. Compruébalo ahora; si no está bien o falta algo, "
+                    "acábalo. Después da la respuesta final, con su marca.]")
+        if t.fin is None and t.exige:
+            return ("[Has parado sin decir cómo termina el encargo. Repásalo: si falta algo, hazlo ahora y compruébalo. "
+                    "Después da la respuesta final entera, acabada en [[hecho]], [[pregunta]] o [[impedido]].]")
+        return ""
+
+    def resuelve(self, t, ov):
+        """Piensa el encargo y no lo da por bueno hasta que esté acabado y comprobado, o diga qué se lo impide."""
+        t.empujon = ""
+        for i in range(EMPUJONES + 1):
+            t.fin, r = cierre(self.n.piensa_tarea(t, ov))
+            falta = self._falta(t)
+            if not falta or i == EMPUJONES:
+                break
+            ov.log("piensa", "Compruebo que esté terminado")
+            t.empujon = falta
+        t.empujon = ""
+        if t.fin is None:
+            t.fin = "pregunta" if sin_animo(r).endswith("?") else "hecho"
+        if t.fin == "hecho":
+            if falta and t.h.sin_comprobar:
+                r += " Eso sí, no he podido comprobar que haya quedado bien."
+            else:
+                self.n.aprende_receta(t)
+        return r or {"hecho": "Hecho, señor.", "pregunta": f"Necesito que me diga cómo seguir con «{t.titulo}».",
+                     "impedido": f"No he podido terminar «{t.titulo}»."}[t.fin]
+
     def _corre(self, t, hace):
         n, r, con_turno, estado = self.n, "", False, "hecha"
         try:
@@ -167,7 +219,7 @@ class Tareas:
                 cortada = False
                 self._recoge(t)
                 try:
-                    r = hace(t) if hace and not t.correcciones else n.piensa_tarea(t, ov)
+                    r = hace(t) if hace and not t.correcciones else self.resuelve(t, ov)
                 except Cancelado:
                     cortada = True
                 except Exception:
@@ -193,15 +245,20 @@ class Tareas:
                 t.h.suelta()
             if t.claude:
                 t.sesion = t.claude.ultima or t.sesion
+                if quien and not self.apagando:
+                    t.claude.descarta()
                 t.claude.cierra()
         except Exception as e:
             print("tarea:", repr(e), file=sys.stderr, flush=True)
-        if estado == "parada" and t.sitio == "pantalla" and con_turno and not quien:
+        soltada = estado == "parada" and t.sitio == "pantalla" and con_turno and not quien
+        if soltada:
             n.ov.log("hace", "Le dejo el ratón")        # lo ha agarrado: las siguientes tampoco se lo quitan
-            self.para_pantalla()
+            otras = [x for x in self.para_pantalla() if x is not t]
+            r = f"He parado porque ha movido usted el ratón: «{t.titulo}» se queda a medias" \
+                + (", y lo que esperaba turno también" if otras else "") + ". ¿Sigo con ello?"
         with t.lock:
             t.resultado, t.estado = r or "", estado
-            avisa = estado != "parada" and not t.recogida and (r or not hace)
+            avisa = (estado != "parada" or soltada) and not t.recogida and (r or not hace)
             t.acabada.set()
         if con_turno and t.sitio != "pantalla":
             self.hueco.release()
@@ -280,7 +337,14 @@ class Tareas:
 
     def a_medias(self):
         """La última que se paró sin terminar."""
-        return next((t for t in reversed(list(self.lista)) if t.estado == "parada"), None)
+        return next((t for t in reversed(list(self.lista)) if t.estado in ("parada", "fallida") or t.estado == "hecha" and t.fin in ("pregunta", "impedido")), None)
+
+    def por_recordar(self):
+        """La pregunta de un encargo que lleva un rato sin respuesta, o None."""
+        for t in list(self.lista):
+            if t.estado == "hecha" and t.fin == "pregunta" and t.recuerda and time.time() > t.recuerda[0]:
+                t.recuerda = t.recuerda[1:]
+                return t
 
     def recupera(self):
         """Al encenderse: lo de pantalla que quedó a medias, para poder decir «sigue»."""
@@ -294,3 +358,5 @@ class Tareas:
         t.estado, t.cerrada = "parada", True
         t.acabada.set()
         self.lista.append(t)
+        if not u.get("parada"):         # no la paró el usuario: se apagó o falló a mitad
+            self.n.avisa(t, f"Señor, me apagué con «{t.titulo or t.orden[:45]}» a medias. ¿Sigo con ello?")

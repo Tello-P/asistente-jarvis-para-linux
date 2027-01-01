@@ -116,7 +116,9 @@ def riesgo_teclado(clase, titulo, tecla=None, texto=""):
 # ---- confirmar = "minimo": actúa sin preguntar salvo en lo que no tiene vuelta atrás ----
 _P = r"(?<![\w.-])"             # principio de palabra; vale /bin/rm, no vale --rm
 _F = r"(?![\w.-])"
-ADMIN = re.compile(_P + r"(sudo|su|doas|pkexec|run0)" + _F)
+# «su» también es una palabra española («de su fuente»): solo cuenta donde puede ser un comando.
+ADMIN = re.compile(_P + r"(sudo|doas|pkexec|run0)" + _F + "|" + _P + r"su\s+(-|root\b)"
+                   + r"|(?:^|[;&|(`\n\"'/]|\b(?:exec|env|command|nohup|setsid|then|do|else)\s)\s*su(?=$|[\s;&|)\"'`])")
 BORRA = re.compile(
     _P + r"(rm|rmdir|unlink|shred|srm|truncate|dd|wipefs|fdisk|parted|mkfs[.\w]*|trash[\w-]*)" + _F
     + r"|\bgio\s+trash\b|\s--?delete\b|--remove-source-files|\brmtree\b|\bos\.(remove|unlink|rmdir)\b|\.unlink\(|\bunlinkSync\b"

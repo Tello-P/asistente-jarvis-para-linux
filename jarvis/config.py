@@ -31,6 +31,14 @@ CARACTER = """
 - Memoria: si te cuenta algo duradero sobre él (gustos, personas, estudios, planes, cómo quiere las cosas), guárdalo con «recordar» sin anunciarlo; nunca contraseñas ni cosas pasajeras, ni nada que no hayas entendido bien. Usa lo que sabes sin recitarlo ni inventarlo.
 - Si pide que le recuerdes o avises de algo, usa siempre «avisar»; «recordar» no avisa. Confirma con la fecha y hora que devuelva la herramienta. Si no dice cuándo, pregúntaselo; si dice «la próxima vez que te encienda», usa «encender»."""
 
+# Las reglas de todo encargo, sea cual sea el modelo. `tareas.py` comprueba que se cumplan.
+ACABAR = """
+- Acaba lo que te encargan, entero. No lo dejes a medias ni digas que lo harás luego: si algo falla, mira por qué y prueba por otra vía; solo tras dos vías distintas es un impedimento. Lo que el usuario no autorice no se rodea.
+- Si el trabajo lo hace otro programa (una descarga, una instalación, otro asistente), espera a que acabe, con «esperar» las veces que haga falta. Dejarlo en marcha no es haberlo hecho.
+- Comprueba el resultado mirándolo de verdad (la ventana, el archivo, la página) después de la última acción. Que un clic o una tecla no den error no demuestra nada.
+- Termina siempre la respuesta final con una de estas marcas, que no se lee: [[hecho]] si está entero y lo has comprobado; [[pregunta]] si no puedes seguir sin una respuesta suya; [[impedido]] si no se puede. Con las dos últimas di qué está hecho, qué falta y por qué.
+- Si preguntas, una sola pregunta, corta y que se entienda de oído. Lo que puedas decidir tú con sentido común, decídelo y dilo."""
+
 # Solo si hay varias voces (`voz_animos`).
 ENTONACION = """
 - Entonación: empieza siempre la respuesta final con el ánimo con que debe sonar, entre corchetes, y vuelve a marcarlo donde cambie: [normal] para casi todo, [bien] buenas noticias, [mal] malas noticias y consuelo, [serio] errores, riesgos y permisos. La marca no se lee ni se ve; no la menciones."""
@@ -75,7 +83,7 @@ DEFECTO = {
         "max_frase_s": 40,
         "conversacion_s": 30,   # sigue escuchando este tiempo tras su última respuesta
         "cancelar_eco": True,   # para poder cortarle hablando encima, sin auriculares
-        "hablar_max": 400,      # caracteres que lee en alto; el resto, en el panel
+        "hablar_max": 0,        # 0 = lee la respuesta entera; si no, caracteres que lee en alto antes de dejar el resto en el panel
         "atenua": 25,           # % en que queda lo demás que suena mientras habla; 100 = no tocarlo
     },
     "nube": {
@@ -88,7 +96,7 @@ DEFECTO = {
         "espera_s": 25,         # si todos están al límite por minuto, espera hasta esto antes de ir al local
         "razonar": "low",       # "" para no enviarlo
         "vision": True,         # permite enviar capturas
-        "max_pasos": 20,
+        "max_pasos": 60,
     },
     "local": {
         "url": "http://127.0.0.1:11434",
@@ -96,7 +104,7 @@ DEFECTO = {
         "embeddings": "embeddinggemma",
         "contexto": 8192,
         "pensar": False,        # True = razona más, mucho más lento
-        "max_pasos": 12,
+        "max_pasos": 30,
         "mantener": "4h",       # tiempo que el modelo sigue en RAM sin usarse
     },
     "claude": {
@@ -110,7 +118,7 @@ DEFECTO = {
         "frase_dificil": r"\b(?:usa|con|pregunt\w*\s+a|pasa\w*\s+a|llama\s+a)\s+opus\b|\bpi[eé]nsa(?:lo|telo)\s+(?:bien|a\s+fondo)\b",
         "turnos": 15,           # órdenes por sesión antes de empezar otra limpia (gasta menos cuota)
         "usar_api_key": False,  # False = ignora ANTHROPIC_API_KEY y usa tu suscripción
-        "max_minutos": 15,
+        "sin_respuesta_min": 5,         # minutos sin dar señales de vida para darlo por colgado; una tarea larga no tiene límite
     },
     "fondo": {
         "a_la_vez": 3,          # tareas en segundo plano simultáneas
@@ -119,7 +127,7 @@ DEFECTO = {
     },
     "seguridad": {
         "confirmar": "riesgo",  # "minimo" (solo borrar, sudo, pagar...), "riesgo" o "siempre"
-        "espera_s": 30,         # sin respuesta = no
+        "espera_s": 30,         # sin respuesta = no; los encargos insisten dos veces más antes de rendirse
     },
     "pronunciacion": {},        # palabra = "como suena"
     "pantalla": {
@@ -131,7 +139,8 @@ DEFECTO = {
 }
 
 # Opciones que han cambiado de nombre.
-ANTES = {("claude", "experto"): "modelo_dificil", ("claude", "esfuerzo_experto"): "esfuerzo_dificil"}
+ANTES = {("claude", "experto"): "modelo_dificil", ("claude", "esfuerzo_experto"): "esfuerzo_dificil",
+         ("claude", "max_minutos"): "sin_respuesta_min"}
 
 
 def cargar(ruta=None):

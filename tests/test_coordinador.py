@@ -413,7 +413,7 @@ def test_cada_papel_con_sus_instrucciones(monkeypatch):
 def test_el_encargado_se_corrige_en_la_misma_sesion(c, falso):
     """De punta a punta con un `claude` de mentira."""
     s = {"type": "system", "session_id": "s1"}
-    cl = falso([[s, usa("comando", cmd="mkdir x")], [s, bien("Hecho en el otro.")]])
+    cl = falso([[s, usa("comando", cmd="mkdir x")], [s, bien("Hecho en el otro. [[hecho]]")]])
     c.cfg["claude"], c.nube = cl.cfg, S(lista=lambda: False)
     c.cfg["local"] = dict(config.DEFECTO["local"])
     t = c.tareas.lanza("rellena el formulario", "Formulario", sitio="pantalla")

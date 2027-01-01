@@ -85,6 +85,14 @@ El Jarvis con el que hablas es el **coordinador**: no toca nada, reparte. Cada c
 - `$mod+F12` lo para todo, también el segundo plano.
 - Lo que digas «en local» lo hace un encargado solo con el modelo local; el coordinador no ve de qué va.
 
+**Acabar lo que empieza.** Un encargo solo termina de tres formas, y siempre te lo dice:
+
+- **Hecho**: entero, y comprobado mirando cómo ha quedado. Si no lo ha mirado, el programa se lo devuelve para que lo haga; si aun así no puede comprobarlo, lo avisa.
+- **Pregunta**: no puede seguir sin ti. Te la lee entera, deja el micro abierto 2 minutos y, si no contestas, la repite a los 2 minutos y medio y a los 10.
+- **Impedido**: ha probado dos vías y no se puede. Dice qué falta y por qué; con «sigue» lo retoma.
+
+Si mueves el ratón y lo suelta, si algo falla o si se apaga con algo a medias, también lo dice, y al encenderse te pregunta si sigue. No hay límite de tiempo: si Claude se queda colgado 5 minutos (`sin_respuesta_min`), retoma la tarea donde iba.
+
 ## Segundo plano
 
 Tiene una pantalla virtual, que no se ve, y un navegador propio. Para que entre en webs con cuenta, inicia sesión tú una vez y cierra la ventana al acabar:
@@ -116,7 +124,7 @@ No se despierta: baja `umbral_es` (0.4) o `umbral` (0.2, pronunciación inglesa)
 
 ## Seguridad y privacidad
 
-- Actúa con tu usuario. `confirmar` en `[seguridad]` decide cuándo pregunta: `"minimo"` (sudo, borrar o sobrescribir, apagar, contraseñas y pagos), `"riesgo"` (además, comandos que no sean de lectura, cerrar ventanas, enviar mensajes) o `"siempre"`. Sin respuesta en 30 s es que no.
+- Actúa con tu usuario. `confirmar` en `[seguridad]` decide cuándo pregunta: `"minimo"` (sudo, borrar o sobrescribir, apagar, contraseñas y pagos), `"riesgo"` (además, comandos que no sean de lectura, cerrar ventanas, enviar mensajes) o `"siempre"`. Sin respuesta en 30 s es que no; en un encargo insiste dos veces más (3 minutos en total).
 - `sudo` abre una ventana de contraseña que ni Jarvis ni Claude ven.
 - Lo que borran sus comandos con `rm` va a la papelera. Con `sudo rm` o `/usr/bin/rm` se destruye.
 - La huella de tu voz no sale del PC. Es para que no obedezca a la tele, no una contraseña: una grabación tuya podría engañarla.
