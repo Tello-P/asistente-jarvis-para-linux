@@ -187,3 +187,18 @@ def test_lo_olvidado_no_vuelve_al_indice(tmp_path):
     assert not m.olvidar(a, "turno") and m.olvidar(a, "recuerdo")
     sale.set(); m.cola.join()
     assert a not in m.indice.pos
+
+
+def test_calienta_solo_si_hace_falta(tmp_path):
+    import time
+    pedidos = []
+    m = Memoria(tmp_path / "m.db", {}, lambda t: pedidos.append(t) or falso_embed(t))
+    m.calienta(); time.sleep(0.05)
+    assert not pedidos                          # sin nada guardado no hay qué buscar
+    m.guardar("El router es blanco"); m.cola.join()
+    m.calienta(); time.sleep(0.05)
+    assert len(pedidos) == 1                    # acaba de usarse: sigue cargado
+    for veces in (2, 3):                        # cada vez que pase un rato, no solo la primera
+        m.t_embed = 0
+        m.calienta(); time.sleep(0.1)
+        assert len(pedidos) == veces and m.t_embed

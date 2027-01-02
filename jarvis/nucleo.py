@@ -699,6 +699,7 @@ class Nucleo:
 
     def precarga(self):
         self.claude.precalienta()
+        self.mem.calienta()
         self.prepara_relevo()
         if not self.nube.lista() and not self.claude.lista():       # con la nube activa no se gasta RAM en el modelo local
             threading.Thread(target=self.local.precarga, daemon=True).start()

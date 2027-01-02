@@ -123,6 +123,7 @@ class Memoria:
             self.db.execute("ALTER TABLE memoria ADD COLUMN vigente INTEGER NOT NULL DEFAULT 1")
         self.db.commit()
         self._embed_fn = embed or self._ollama
+        self.t_embed = 0.0              # cuándo contestó por última vez
         self.sin_embed = 0.0            # hasta cuándo no se intenta (Ollama caído)
         self.recientes = OrderedDict()  # vectores de las últimas consultas
         self.indice = Indice()
@@ -187,6 +188,7 @@ class Memoria:
     def _vector(self, texto, consulta=False):
         pre = "task: search result | query: " if consulta else "title: none | text: "
         v = np.asarray(self._embed_fn(pre + texto[:2000]), dtype=np.float32)
+        self.t_embed = time.time()
         return v / (np.linalg.norm(v) or 1)
 
     def _indexar(self):
@@ -243,6 +245,16 @@ class Memoria:
         with self.lock, self.db:
             self._jubila(viejo)
         return self.guardar(texto)
+
+    def calienta(self):
+        """Mientras el usuario empieza a hablar: que Ollama tenga ya cargado el modelo cuando haya que buscar."""
+        if self.indice.n and time.time() - self.t_embed > 300 and time.time() > self.sin_embed:
+            def f():
+                try:
+                    self._vector("hola", True)
+                except Exception:
+                    self.sin_embed = time.time() + 30
+            threading.Thread(target=f, daemon=True).start()
 
     def _consulta(self, texto):
         """Vector de la consulta, o None si no se puede calcular."""
