@@ -33,10 +33,18 @@ from .voz import Dicho
 SILENCIO = DATOS / "silenciado"          # si existe, Jarvis no escucha
 
 
-def es_si(t):
-    t = re.sub(r"[^\w\s]", "", normaliza(t)).strip()
-    return bool(re.match(r"(si|vale|claro|adelante|hazlo|confirmo|confirmado|ok|okay|de acuerdo|dale)\b", t)) and not re.search(r"\bno\b", t)
+# Lo que puede seguir a un «si» escrito sin tilde para que sea un sí, y no «si quieres…».
+TRAS_SI = r"(si|claro|vale|hazlo|adelante|confirm\w+|ok|okay|dale|venga|por favor|porfa|senor|jarvis|gracias|de acuerdo|autoriz\w+|permit\w+|puedes hacerlo)\b"
 
+
+def es_si(t):
+    """Un sí claro. Ante la duda no lo es: de esto depende que se borre algo o se use sudo."""
+    sin_tilde = re.match(r"\W*si\b", (t or "").lower())
+    t = re.sub(r"[^\w\s]", "", normaliza(t)).strip()
+    if sin_tilde and t != "si" and not re.match(rf"si +{TRAS_SI}", t):
+        return False
+    return bool(re.match(r"(si|vale(?! la pena)|claro|adelante|hazlo|confirmo|confirmado|ok|okay|de acuerdo|dale(?! (a|al|a la)\b))\b", t)) \
+        and not re.search(r"\b(no|nunca|espera|esperate|para|cancela|todavia|aun)\b(?! (ello|eso|esto)\b)", t)
 
 
 def es_no(t):
@@ -711,7 +719,7 @@ class Nucleo:
         while not self.cola.empty():
             try:
                 t = self.cola.get_nowait()
-                if isinstance(t, tuple) and t[0] not in ("voz", "aviso"):
+                if isinstance(t, tuple) and t[0] == "di":
                     t[1].put("Parado.")
             except queue.Empty:
                 break
@@ -1105,62 +1113,70 @@ class Nucleo:
     def trabaja(self):
         while True:
             t = self.cola.get()
-            self.ocupado = True
-            self.cancel.clear()
-            self.pon_pausa(False)
-            self.falsa = self.respondiendo = self.terminada = False
-            self.h.actuado = self.fusion = False
-            self.h.lanzadas = []
-            self.por_voz = 0.0
-            if isinstance(t, tuple) and t[0] == "voz":
-                self.por_voz, t = t[1], t[2]
-            if isinstance(t, tuple) and t[0] == "aviso":
-                self.cuenta(*t[1:])
-                continue
-            respuesta = None
-            if isinstance(t, tuple):
-                t, respuesta = t
-            r = ""
             try:
-                self.actual = "" if isinstance(t, Aviso) else t
-                r = self.da_aviso(t) if isinstance(t, Aviso) else self.procesa(t)
-                if r and not self.locucion:
-                    self.asienta(0)
-                self.respondiendo = True
-                self.di(r)
-                self.ov.estado("listo", "Listo")
-            except Cancelado:
-                r = "Parado."
-                for x in self.h.lanzadas:       # lo que acababa de encargar tampoco sigue
-                    self.tareas.para(x)
-                self.di("")
-                if self.fusion:
-                    continue
-                if isinstance(t, str) and not PRIVADO.match(t):        # para entender «no, en el otro campo»
-                    pasos = "; ".join(x[:80] for x in self.claude.pasos[-6:])
-                    self.mem.turno(t, "[El usuario me ha interrumpido antes de terminar" + (f". Últimos pasos hechos: {pasos}" if pasos else "") + "]")
-                self.ov.log("hace", r)
-                self.ov.estado("listo", r, ms=2500)
-            except ConnectionRefusedError:
-                r = "No he podido: el modelo local no responde. Compruebe que Ollama está en marcha."
-                self.di_fallo(r)
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                self.ov.log("error", f"Ha fallado algo: {e}"[:300])
-                r = f"Señor, ha fallado algo y no he podido terminar: {str(e)[:150]}"
-                self.di_fallo(r)
-            finally:
-                if self.abierta and not self.interrumpir and not self.cancel.is_set() and not sin_animo(r or "").rstrip().endswith("?"):
-                    self.abierta = False        # modo charla: lo siguiente que oiga no es para él
-                if self.abierta:
-                    self.abre()                 # empieza a contar el silencio
-                self.actual = ""
-                self.afloja()                   # ya ha decidido: lo que no haya cambiado, sigue
+                self.hace(t)
+            except Exception as e:          # este hilo no puede morir: Jarvis se quedaría sordo sin avisar
+                print("orden:", repr(e), file=sys.stderr, flush=True)
                 self.cortado = self.ocupado = False
-                self.claude.precalienta()
-                if respuesta:
-                    respuesta.put(sin_animo(r))
+
+    def hace(self, t):
+        """Una cosa de la cola: una orden, un recordatorio o el resultado de un encargo."""
+        self.ocupado = True
+        self.cancel.clear()
+        self.pon_pausa(False)
+        self.falsa = self.respondiendo = self.terminada = False
+        self.h.actuado = self.fusion = False
+        self.h.lanzadas = []
+        self.por_voz = 0.0
+        if isinstance(t, tuple) and t[0] == "voz":
+            self.por_voz, t = t[1], t[2]
+        if isinstance(t, tuple) and t[0] == "aviso":
+            self.cuenta(*t[1:])
+            return
+        respuesta = None
+        if isinstance(t, tuple) and t[0] == "di":
+            respuesta, t = t[1:]
+        r = ""
+        try:
+            self.actual = "" if isinstance(t, Aviso) else t
+            r = self.da_aviso(t) if isinstance(t, Aviso) else self.procesa(t)
+            if r and not self.locucion:
+                self.asienta(0)
+            self.respondiendo = True
+            self.di(r)
+            self.ov.estado("listo", "Listo")
+        except Cancelado:
+            r = "Parado."
+            for x in self.h.lanzadas:       # lo que acababa de encargar tampoco sigue
+                self.tareas.para(x)
+            self.di("")
+            if self.fusion:
+                return
+            if isinstance(t, str) and not PRIVADO.match(t):        # para entender «no, en el otro campo»
+                pasos = "; ".join(x[:80] for x in self.claude.pasos[-6:])
+                self.mem.turno(t, "[El usuario me ha interrumpido antes de terminar" + (f". Últimos pasos hechos: {pasos}" if pasos else "") + "]")
+            self.ov.log("hace", r)
+            self.ov.estado("listo", r, ms=2500)
+        except ConnectionRefusedError:
+            r = "No he podido: el modelo local no responde. Compruebe que Ollama está en marcha."
+            self.di_fallo(r)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self.ov.log("error", f"Ha fallado algo: {e}"[:300])
+            r = f"Señor, ha fallado algo y no he podido terminar: {str(e)[:150]}"
+            self.di_fallo(r)
+        finally:
+            if self.abierta and not self.interrumpir and not self.cancel.is_set() and not sin_animo(r or "").rstrip().endswith("?"):
+                self.abierta = False        # modo charla: lo siguiente que oiga no es para él
+            if self.abierta:
+                self.abre()                 # empieza a contar el silencio
+            self.actual = ""
+            self.afloja()                   # ya ha decidido: lo que no haya cambiado, sigue
+            self.cortado = self.ocupado = False
+            self.claude.precalienta()
+            if respuesta:
+                respuesta.put(sin_animo(r))
 
     def di_fallo(self, texto):
         """Que un fallo nunca acabe en silencio, ni pare el hilo que atiende las órdenes."""
@@ -1297,7 +1313,7 @@ class Nucleo:
             if self.voz and self.voz.pausada:
                 self.voz.calla()        # en pausa bloquearía la cola; la tarea sigue
             q = queue.Queue()
-            self.cola.put((m["texto"], q))
+            self.cola.put(("di", q, m["texto"]))
             return {"texto": q.get()}
         if op == "escucha":
             return {"texto": self.escucha()}

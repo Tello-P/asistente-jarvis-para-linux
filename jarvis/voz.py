@@ -299,6 +299,8 @@ REPETIDO = re.compile(r"\b(\w+)(?:\W+\1\b){5,}", re.I)      # «9, 9, 9, 9, 9, 9
 
 # Firefox, tal como lo escriben los transcriptores.
 FIREFOX = re.compile(r"\b(?:fire|fair|fay|fake|face|fei|fai)[ -]?(?:fox|folks|box)\w*|\btypho[xp]s?\b", re.I)
+# «Yarvis», «Harvis», «Jervis»…: nada de eso es una palabra española. Con el nombre bien escrito se entiende «Jarvis, para».
+JARVIS = re.compile(r"\b(?:[jyhg][ae]r[vb]i[szx]|ch[ae]r[vb]i[sz]|d?y[ae]r[vb]i[sz])\b", re.I)
 # Parakeet no deja fijar el idioma: una orden corta a veces le suena a inglés.
 INGLES = re.compile(r"\b(the|that|that's|this|it's|i|i'm|i've|you|my|for|with|and|been|well|what|see|bye|yeah|guys|having|have|they|us|so|to|of|is)\b", re.I)
 
@@ -313,9 +315,14 @@ class Dicho(str):
         return s
 
 
+def nombres(t):
+    """Arregla los nombres que los transcriptores no conocen."""
+    return JARVIS.sub("Jarvis", FIREFOX.sub("Firefox", t))
+
+
 def elige(a, b):
     """Junta lo que han entendido Parakeet (a) y Canary (b)."""
-    a, b = (re.sub(r"([¿¡])\s+", r"\1", FIREFOX.sub("Firefox", t)).strip() for t in (a, b))
+    a, b = (re.sub(r"([¿¡])\s+", r"\1", nombres(t)).strip() for t in (a, b))
     if not a or REPETIDO.search(a):     # Parakeet calla con el ruido; Canary se inventa cosas
         return Dicho("")
     if b and not REPETIDO.search(b) and INGLES.search(a) and not INGLES.search(b):
@@ -334,8 +341,8 @@ class Whisper:
     def __call__(self, audio):
         segs, _ = self.m.transcribe(audio, language="es", beam_size=2, hotwords="Jarvis, Claude, Firefox",
                                     condition_on_previous_text=False, without_timestamps=True)
-        return Dicho(" ".join(s.text.strip() for s in segs
-                              if not (s.no_speech_prob > 0.5 and s.avg_logprob < -0.6) and not INVENTADO.match(s.text) and not REPETIDO.search(s.text)).strip())
+        return Dicho(nombres(" ".join(s.text.strip() for s in segs
+                                      if not (s.no_speech_prob > 0.5 and s.avg_logprob < -0.6) and not INVENTADO.match(s.text) and not REPETIDO.search(s.text)).strip()))
 
 
 PARAKEET, CANARY = "nemo-parakeet-tdt-0.6b-v3", "nemo-canary-1b-v2"
@@ -429,7 +436,7 @@ class Escucha:
     def __call__(self, audio):
         if self.cfg["nube_url"]:
             try:
-                return Dicho(FIREFOX.sub("Firefox", externo(self.cfg, audio)))
+                return Dicho(nombres(externo(self.cfg, audio)))
             except Exception as e:          # sin red o sin cuota: en el PC
                 print("transcriptor externo:", repr(e)[:200], flush=True)
         return self._carga()(audio)
