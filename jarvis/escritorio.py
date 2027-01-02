@@ -8,9 +8,11 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mss
+import numpy as np
 from PIL import Image
 from Xlib import X, display
 from Xlib.ext import xtest
@@ -64,6 +66,22 @@ class Overlay:
     def log(self, tipo, texto):
         print(f"[{tipo}] {sin_animo(texto)}", file=sys.stderr, flush=True)
         self("log", tipo=tipo, texto=texto)
+
+
+def bandas(gris, n):
+    """Parte una imagen en hasta `n` franjas [(arriba, abajo)] de alto parecido, cortando solo por filas sin texto."""
+    alto = gris.height
+    if n < 2 or alto < 800:
+        return [(0, alto)]
+    a = np.asarray(gris, np.int16)
+    libre = (abs(np.diff(a, axis=1)) > 24).sum(axis=1) <= 12      # algún borde vertical sí puede cruzarla
+    cortes, margen = [0], alto // (3 * n)
+    for k in range(1, n):
+        y = alto * k // n
+        c = np.nonzero(libre[y - margen:y + margen])[0]
+        if len(c):
+            cortes.append(int(y - margen + c[np.argmin(abs(c - margen))]))
+    return list(zip(cortes, [*cortes[1:], alto], strict=True))
 
 
 class Escritorio:
@@ -140,34 +158,53 @@ class Escritorio:
             t = s.grab({"left": x, "top": y, "width": w, "height": h})
         return Image.frombytes("RGB", t.size, t.bgra, "raw", "BGRX")
 
+    def _tesseract(self, img):
+        b = io.BytesIO()
+        img.save(b, "PPM")              # sin comprimir: se tarda menos en escribirla y en leerla
+        r = subprocess.run(["tesseract", "-", "-", "-l", self.cfg["ocr"], "--psm", "11", "tsv"],
+                           input=b.getvalue(), capture_output=True, timeout=60, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+        if r.returncode:
+            raise RuntimeError("OCR: " + r.stderr.decode(errors="replace")[-200:])
+        return r.stdout.decode(errors="replace")
+
     def ocr(self, rect):
         img, (ox, oy) = self.captura(rect)
         f = 2 if img.width <= 2000 else 1
         gris = img.convert("L").resize((img.width * f, img.height * f), Image.LANCZOS)
-        b = io.BytesIO()
-        gris.save(b, "PNG", compress_level=1)
-        r = subprocess.run(["tesseract", "-", "-", "-l", self.cfg["ocr"], "--psm", "11", "tsv"],
-                           input=b.getvalue(), capture_output=True, timeout=60)
-        if r.returncode:
-            raise RuntimeError("OCR: " + r.stderr.decode()[-200:])
         lineas = {}
-        for fila in r.stdout.decode().splitlines()[1:]:
-            c = fila.split("\t")
-            if len(c) < 12 or not c[11].strip() or float(c[10]) < 40:
-                continue
-            x, y, w, h = (int(int(v) / f) for v in c[6:10])
-            lineas.setdefault(tuple(c[1:5]), []).append([x + ox, y + oy, w, h, c[11].strip()])
+        cortes = bandas(gris, min(4, os.cpu_count() or 1))
+        with ThreadPoolExecutor(len(cortes)) as ex:         # tesseract apenas usa más de un núcleo: una banda en cada uno
+            leidas = list(ex.map(lambda c: self._tesseract(gris.crop((0, c[0], gris.width, c[1]))), cortes))
+        for (arriba, _), tsv in zip(cortes, leidas, strict=True):
+            for fila in tsv.splitlines()[1:]:
+                c = fila.split("\t")
+                if len(c) < 12 or not c[11].strip() or float(c[10]) < 40:
+                    continue
+                x, y, w, h = (int(int(v) / f) for v in (c[6], int(c[7]) + arriba, c[8], c[9]))
+                lineas.setdefault((arriba, *c[1:5]), []).append([x + ox, y + oy, w, h, c[11].strip()])
+        def junto(a, b):
+            """¿Siguen siendo el mismo texto? Un hueco mayor que una letra, o un borde leído como [ ] |, separa controles."""
+            hueco = b[0] - (a[0] + a[2])
+            return hueco <= max(b[3], 8) and b[4][0] not in "[|(" and a[4][-1] not in "]|"
         res = []
         for ps in lineas.values():
             grupo = []
             for p in ps:            # separa columnas que tesseract junta en una línea
-                # Un hueco mayor que una letra, o un borde leído como [ ] |, separa controles.
-                hueco = p[0] - (grupo[-1][0] + grupo[-1][2]) if grupo else 0
-                if grupo and (hueco > max(p[3], 8) or p[4][0] in "[|(" or grupo[-1][4][-1] in "]|"):
+                if grupo and not junto(grupo[-1], p):
                     res.append(grupo)
                     grupo = []
                 grupo.append(p)
             res.append(grupo)
+        enteros = []                # y al revés: une los trozos en que a veces parte una frase
+        for g in sorted(res, key=lambda g: (g[0][0], g[0][1])):
+            for e in enteros:
+                u, p = e[-1], g[0]
+                if abs(u[1] + u[3] / 2 - p[1] - p[3] / 2) < max(u[3], p[3]) * 0.4 and p[0] >= u[0] + u[2] / 2 and junto(u, p):
+                    e += g
+                    break
+            else:
+                enteros.append(list(g))
+        res = enteros
         out = []
         for g in res:
             t = " ".join(p[4] for p in g)
