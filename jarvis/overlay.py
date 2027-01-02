@@ -343,7 +343,7 @@ class App:
         self.visible = False
         self.oculto = False
         self.t_marca = self.t_fin = 0
-        GLib.timeout_add(16, self.tic)
+        self.animando = False
         GLib.timeout_add(1000, self.encima)
         GLib.io_add_watch(sys.stdin.fileno(), GLib.IO_IN | GLib.IO_HUP, self.leer)
         self.buf = b""
@@ -368,7 +368,12 @@ class App:
             self.halo.seguir()
         if not self.oculto:
             self.panel.desliza()
-        return True
+        self.animando = self.se_mueve()
+        return self.animando
+
+    def se_mueve(self):
+        """¿Hay algo que animar? Si no, el reloj de 60 veces por segundo se para: dormido, el panel no gasta nada."""
+        return self.con_halo() or bool(self.panel.largo and self.panel.activo and not self.oculto)
 
     def con_halo(self):
         """El cursor se señala mientras Jarvis pueda moverlo, aunque esté hablando de otra cosa."""
@@ -397,6 +402,9 @@ class App:
             self.halo.hide()
         if self.oculto:
             self.marca.hide()
+        if not self.animando and self.se_mueve():
+            self.animando = True
+            GLib.timeout_add(16, self.tic)
 
     def dormir(self):
         self.t_fin = 0

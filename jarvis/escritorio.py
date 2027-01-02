@@ -128,7 +128,7 @@ class Escritorio:
             return None
 
     def monitores(self):
-        with mss.mss() as s:
+        with mss.MSS() as s:
             return [(m["left"], m["top"], m["width"], m["height"]) for m in s.monitors[1:]]
 
     def monitor(self):
@@ -154,7 +154,7 @@ class Escritorio:
             self.ov("mostrar", espera=True)
 
     def _toma(self, x, y, w, h):
-        with mss.mss() as s:
+        with mss.MSS() as s:
             t = s.grab({"left": x, "top": y, "width": w, "height": h})
         return Image.frombytes("RGB", t.size, t.bgra, "raw", "BGRX")
 
