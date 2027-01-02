@@ -153,3 +153,37 @@ def test_privado():
     for t in ("En local, lee esto", "Jarvis, en privado: resume", "modo local abre x"):
         assert PRIVADO.match(t)
     assert not PRIVADO.match("busca en local") and not PRIVADO.match("abre el modo local")
+
+
+def test_indexa_lo_pendiente_cuando_vuelve_ollama(tmp_path, monkeypatch):
+    """Lo guardado con Ollama apagado no se encontraba por significado hasta reiniciar Jarvis."""
+    monkeypatch.setattr(Memoria, "ESPERA", 0.01)
+    caido = [True]
+
+    def embed(t):
+        if caido[0]:
+            raise OSError
+        return falso_embed(t)
+    m = Memoria(tmp_path / "m.db", {}, embed)
+    a, b = m.guardar("La caldera pierde agua"), m.guardar("El coche es azul")
+    m.cola.join()
+    assert not m.indice.n and sorted(m.fallidos) == [a, b]
+    caido[0] = False
+    c = m.guardar("El router es blanco")
+    m.cola.join()
+    assert set(m.indice.pos) == {a, b, c} and not m.fallidos
+
+
+def test_lo_olvidado_no_vuelve_al_indice(tmp_path):
+    import threading
+    entra, sale = threading.Event(), threading.Event()
+
+    def embed(t):
+        entra.set(); sale.wait(5)
+        return falso_embed(t)
+    m = Memoria(tmp_path / "m.db", {}, embed)
+    a = m.guardar("Un secreto")
+    entra.wait(5)
+    assert not m.olvidar(a, "turno") and m.olvidar(a, "recuerdo")
+    sale.set(); m.cola.join()
+    assert a not in m.indice.pos

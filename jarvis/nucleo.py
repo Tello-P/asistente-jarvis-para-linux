@@ -1356,7 +1356,11 @@ class Nucleo:
             self.cierra()
             return {"texto": "En pausa"}
         if op == "estado":
-            return {"texto": "\n".join(["ocupado" if self.ocupado else "en espera"] + [f"· {t.resumen()}" for t in self.tareas.activas()])}
+            return {"texto": self.como_esta()}
+        if op == "olvida":
+            return {"texto": "Olvidado" if self.mem.olvidar(int(m["texto"]), "recuerdo") else "No existe"}
+        if op == "quita_aviso":
+            return {"texto": "Quitado" if self.mem.quita_aviso(int(m["texto"])) else "No existe"}
         if op == "mira":
             return {"texto": self.mira()}
         if op == "navegador":
@@ -1375,6 +1379,20 @@ class Nucleo:
             except Cancelado:
                 return {"error": "El usuario ha parado la tarea."}
         return {"error": f"orden desconocida: {op}"}
+
+    def como_esta(self):
+        """Para `jarvis estado`: lo que explica por qué contesta o no contesta."""
+        l = ["esperando una confirmación" if self.confirmacion else "ocupado" if self.ocupado else "en espera"]
+        if self.silenciado:
+            l.append("micro silenciado (jarvis silencio no)")
+        elif not self.oido:
+            l.append("sin voz: solo órdenes escritas")
+        elif not self.interrumpir:
+            l.append("modo charla: solo atiende a «hey Jarvis»")
+        elif self.abierta:
+            l.append("conversación abierta: no hace falta decir su nombre")
+        l.append("piensa con " + ("Claude" if self.claude.lista() else "la nube" if self.nube.lista() else "el modelo local"))
+        return "\n".join(l + [f"· {t.resumen()}" for t in self.tareas.activas()])
 
     def sirve(self):
         nucleo = self

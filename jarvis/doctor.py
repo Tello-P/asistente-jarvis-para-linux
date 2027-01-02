@@ -6,7 +6,7 @@ import subprocess
 import time
 import urllib.request
 
-from .config import DATOS, cargar
+from .config import cargar
 
 mal = 0
 
@@ -20,7 +20,7 @@ def di(ok, que, arreglo=""):
 def main():
     cfg = cargar()
     print("Programas")
-    for b in ("xdotool", "tesseract", "i3-msg", "parec", "pacat", "pactl", "gtk-launch", "xdg-open", "zenity", "Xvfb", "xauth", "ffmpeg"):
+    for b in ("xdotool", "tesseract", "i3-msg", "parec", "pacat", "pactl", "gtk-launch", "xdg-open", "zenity", "Xvfb", "xauth", "dbus-daemon", "ffmpeg"):
         di(shutil.which(b) is not None, b, "vuelve a ejecutar instalar.sh")
     di(bool(os.environ.get("DISPLAY")), "DISPLAY", "ejecútalo dentro de i3")
     r = subprocess.run([os.environ.get("JARVIS_PY_SISTEMA", "/usr/bin/python3"), "-c",
@@ -117,3 +117,4 @@ def main():
     except Exception as e:
         di(False, f"Ollama: {e}", "sudo systemctl enable --now ollama")
     print("\nTodo correcto." if not mal else f"\n{mal} cosa(s) por arreglar.")
+    raise SystemExit(bool(mal))

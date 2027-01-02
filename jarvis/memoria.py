@@ -106,6 +106,8 @@ class Indice:
 
 
 class Memoria:
+    ESPERA = 5                          # segundos sin molestar a Ollama tras un fallo
+
     def __init__(self, ruta, cfg_local, embed=None):
         self.cfg = cfg_local
         self.db = sqlite3.connect(ruta, check_same_thread=False)
@@ -133,7 +135,7 @@ class Memoria:
         for i, t in self.db.execute("SELECT id,texto FROM memoria WHERE id NOT IN (SELECT memoria FROM enlaces) ORDER BY id DESC LIMIT 5000").fetchall():
             self._enlaza(i, t)          # recuerdos de versiones anteriores
         self.db.commit()
-        self.cola = queue.Queue()
+        self.cola, self.fallidos = queue.Queue(), []     # por indexar, y lo que no se pudo porque Ollama no estaba
         for (i,) in self.db.execute("SELECT id FROM memoria WHERE vec IS NULL").fetchall():
             self.cola.put(i)
         threading.Thread(target=self._indexar, daemon=True).start()
@@ -197,9 +199,13 @@ class Memoria:
                     v = self._vector(fila[0])
                     with self.lock, self.db:
                         self.db.execute("UPDATE memoria SET vec=? WHERE id=?", (v.tobytes(), i))
-                        self.indice.pon(i, v)
+                        if self.db.execute("SELECT 1 FROM memoria WHERE id=? AND vigente=1", (i,)).fetchone():     # puede haberse olvidado entretanto
+                            self.indice.pon(i, v)
+                    while self.fallidos:            # Ollama ha vuelto: lo que quedó pendiente
+                        self.cola.put(self.fallidos.pop())
             except Exception:
-                time.sleep(5)       # Ollama caído: queda para el próximo arranque
+                self.fallidos.append(i)
+                time.sleep(self.ESPERA)
             finally:
                 self.cola.task_done()
 
@@ -340,8 +346,11 @@ class Memoria:
         with self.lock, self.db:
             return self.db.execute("DELETE FROM avisos WHERE id=?", (i,)).rowcount > 0
 
-    def olvidar(self, i):
+    def olvidar(self, i, tipo=None):
+        """Lo borra del todo. Con `tipo`, solo si es de esa clase."""
         with self.lock, self.db:
+            if tipo and not self.db.execute("SELECT 1 FROM memoria WHERE id=? AND tipo=?", (i, tipo)).fetchone():
+                return False
             self.indice.quita(i)
             for nodo in self.de_mem.pop(i, ()):
                 self.de_nodo[nodo].discard(i)
