@@ -268,8 +268,11 @@ class Herramientas:
         nivel = "minimo" if self.cfg["seguridad"]["confirmar"] == "minimo" else "riesgo"
         return getattr(politica, f"{nivel}_{que}")(*a, **k)
 
-    def _permiso(self, motivo, detalle):
-        """True si se puede seguir."""
+    def _permiso(self, motivo, detalle, que="", valor=""):
+        """True si se puede seguir. que, valor: la acción, para no preguntar por lo que el usuario acaba de mandar él mismo."""
+        if motivo and self.cfg["seguridad"]["confirmar"] != "siempre" and self._mandado(que, valor):
+            self.ov.log("hace", f"Lo ha pedido usted: {detalle}"[:200])
+            return True
         if not motivo and self.cfg["seguridad"]["confirmar"] == "siempre":
             motivo = "modo confirmar siempre"
         if not motivo:
@@ -277,6 +280,12 @@ class Herramientas:
         r = self.confirmar(motivo, detalle)
         self.NO = self.CALLADO if r is None else type(self).NO
         return bool(r)
+
+    def _mandado(self, que, valor):
+        t = self.tarea
+        if not t or getattr(t, "correcciones", None) or getattr(t, "nuevas", None):       # ha cambiado de idea por el camino: se pregunta
+            return False
+        return politica.directa(getattr(t, "dicha", ""), que, valor)
 
     def _anota(self, nombre, args):
         a = {k: v for k, v in args.items() if k != "id"}
@@ -461,7 +470,7 @@ class Herramientas:
         self.tocado = [e["tipo"], e["nombre"]]
         nombre = e["nombre"] or e["valor"] or e["tipo"]
         self.ov("marca", rect=e["rect"], texto=nombre)
-        if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}»"):
+        if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}»", "clic", nombre):
             return self.NO
         act = self.esc.activa()             # el permiso puede tardar
         if (act and act["id"]) != self.ventana_els:
@@ -485,7 +494,7 @@ class Herramientas:
                         if e["rect"][0] <= px <= e["rect"][0] + e["rect"][2] and e["rect"][1] <= py <= e["rect"][1] + e["rect"][3])
         self.ov("marca", rect=[px - 22, py - 22, 44, 44], texto=etiqueta)
         riesgo = self._riesgo("clic", etiqueta) or self._riesgo("clic", real)
-        if not self._permiso(riesgo, f"Clic en «{etiqueta or real}»"):
+        if not self._permiso(riesgo, f"Clic en «{etiqueta or real}»", "clic", f"{etiqueta} {real}".strip()):
             return self.NO
         self.ov.log("hace", f"Clic en «{etiqueta}»")
         self.esc.clic(px, py, boton, doble)
@@ -507,7 +516,8 @@ class Herramientas:
     # ---- teclado ----
     def _teclado(self, detalle, **k):
         v = self.esc.activa()
-        if not self._permiso(self._riesgo("teclado", v and v["clase"], v and v["titulo"], **k), detalle):
+        motivo = self._riesgo("teclado", v and v["clase"], v and v["titulo"], **k)
+        if not self._permiso(motivo, detalle, "intro" if motivo == "puede enviar un mensaje" else "", detalle):
             return False
         # La confirmación tarda: el foco puede ser otro.
         d = self.esc.activa()
@@ -673,7 +683,7 @@ class Herramientas:
         return "\n".join(res) or "No hay ventanas"
 
     def _i3(self, orden):
-        if not self._permiso(self._riesgo("i3", orden), f"i3: {orden}"):
+        if not self._permiso(self._riesgo("i3", orden), f"i3: {orden}", "i3", orden):
             return self.NO
         self.ov.log("hace", f"i3: {orden}")
         r = self._i3msg("--", orden)
@@ -682,7 +692,7 @@ class Herramientas:
     def _comando(self, cmd):
         if (m := SOLO_ESPERA.match(cmd)) and self.esc:      # esperar a ciegas casi siempre sobra
             return self._esperar(float(m[1]) * (60 if m[2] == "m" else 1))
-        if not self._permiso(self._riesgo("comando", cmd), cmd):
+        if not self._permiso(self._riesgo("comando", cmd), cmd, "comando", cmd):
             return self.NO
         self.ov.log("hace", f"$ {cmd[:300]}")
         base = self.env or os.environ
@@ -774,27 +784,27 @@ class Herramientas:
         return "\n".join(f"- {f[0]} [{time.strftime('%d/%m/%Y', time.localtime(f[4]))}, {f[2] or 'recuerdo'}] {f[3][:300]}" for f in r) or "Nada"
 
     # ---- órdenes rápidas ----
-    def busca_ventana(self, nombre, unica=False):
-        """Identificador de la primera ventana que se llame así, o None. Con `unica`, solo por el programa (el título
-        puede ser una pestaña de otro) y si no hay más de una."""
+    def busca_ventanas(self, nombre, programa=False):
+        """Identificadores de las ventanas que se llamen así. Con `programa`, sin mirar el título, que puede ser una pestaña de otro."""
         n, vistas = politica.normaliza(nombre), []
 
         def baja(x):
             if x.get("window") and x.get("window_type") != "dock":
                 p = x.get("window_properties", {})
-                if re.search(rf"\b{re.escape(n)}\b", politica.normaliza(f"{p.get('class', '')} {p.get('instance', '')} {'' if unica else x.get('name') or ''}")):
+                if re.search(rf"\b{re.escape(n)}\b", politica.normaliza(f"{p.get('class', '')} {p.get('instance', '')} {'' if programa else x.get('name') or ''}")):
                     vistas.append(x)
             for y in x.get("nodes", []) + x.get("floating_nodes", []):
                 baja(y)
         try:
             baja(json.loads(self._i3msg("-t", "get_tree")))
         except ValueError:
-            return None
-        return vistas[0]["id"] if vistas and not (unica and len(vistas) > 1) else None
+            return []
+        return [x["id"] for x in vistas]
 
-    def cierra_ventana(self, id, nombre):
+    def cierra_ventanas(self, ids, nombre):
         self.ov.log("hace", f"Cierro {nombre}")         # orden directa del usuario: no pregunta
-        self._i3msg("--", f"[con_id={id}] kill")
+        for i in ids:
+            self._i3msg("--", f"[con_id={i}] kill")
 
     def enfoca(self, id, nombre):
         self._i3msg("--", f"[con_id={id}] focus")
@@ -848,7 +858,7 @@ class Herramientas:
     def _web_clic(self, id):
         p = self._pestana()
         nombre = self.n.nav.elemento(p, id)[1]["nombre"]
-        if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}» en {p.url[:80]}"):
+        if not self._permiso(self._riesgo("clic", nombre), f"Clic en «{nombre}» en {p.url[:80]}", "clic", nombre):
             return self.NO
         self.ov.log("hace", f"Clic en «{nombre}»")
         return self._web(self.n.nav.clic(p, id))
@@ -858,7 +868,7 @@ class Herramientas:
         e = self.n.nav.elemento(p, id)[1]
         if e["tipo"] == "contraseña":
             return "Error: no escribo contraseñas; que el usuario entre con «jarvis navegador»"
-        if intro and not self._permiso(self._riesgo("teclado", "", f"{p.url} {e['nombre']}", tecla="Return"), f"Enviar «{texto[:200]}» en {p.url[:80]}"):
+        if intro and not self._permiso(self._riesgo("teclado", "", f"{p.url} {e['nombre']}", tecla="Return"), f"Enviar «{texto[:200]}» en {p.url[:80]}", "intro", texto):
             return self.NO
         self.ov.log("hace", f"Escribo «{texto[:120]}»")
         return self._web(self.n.nav.escribir(p, id, texto, intro))

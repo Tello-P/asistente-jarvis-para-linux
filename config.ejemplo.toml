@@ -79,7 +79,8 @@
 # hyprland = "jáiperland"
 
 [seguridad]
-# confirmar = "riesgo"     # "siempre" = pregunta antes de cada acción
+# confirmar = "riesgo"     # lo que mandas directamente (borra, cierra, apaga, envía) no se pregunta
+#                          # "siempre" = pregunta antes de cada acción, también esas
 #                          # "minimo" = solo pregunta por sudo, borrar, apagar, contraseñas y pagos
 
 [pantalla]

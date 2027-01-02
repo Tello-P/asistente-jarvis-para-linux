@@ -68,3 +68,4 @@ No había micro, altavoces, Claude, Gemini ni Ollama: la voz del usuario, Pocket
 - Avisos mensuales y anuales (cumpleaños).
 - Copia de seguridad periódica de `memoria.db`.
 - `nucleo.py` ya pasa de 1400 líneas: separar la escucha y los turnos del control por socket.
+- [`feat: las órdenes directas se cumplen sin confirmar`] «Apaga el ordenador», «cierra Firefox», «elimina ese archivo» o «envía el correo» ya no preguntan; se mira lo que ha dicho el usuario, no lo que escribe el modelo | Menos fricción a petición del usuario | Siguen preguntando los pagos, las contraseñas, sudo, lo irreversible y lo que el modelo decida por su cuenta; lo borrado va a la papelera; al apagar hay 3 s para decir «para»; «cierra X» cierra todas sus ventanas

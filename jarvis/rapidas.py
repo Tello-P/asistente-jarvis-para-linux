@@ -61,7 +61,8 @@ def _bateria():
 
 # Consultar la hora y poco más no cambia nada: no hace falta esperar a ver si el usuario sigue.
 ACCION = re.compile(r"^(abre|abreme|lanza|inicia|cierra|ve|vete|cambia|vuelve|pasa|enfoca|llevame|mueve|manda|lleva|pon\w*|quita|sube|baja|ajusta|silenci\w+|bloquea|haz|saca|toma"
-                    r"|deshaz|recupera|crea|avisa\w*|recuerda\w*|cancela|para|deten|borra|pausa|sigue|siguiente|anterior|reproduce|olvida\w*|apunta|memoriza|aprende|mas volumen|menos volumen|escritorio|pantalla completa)\b")
+                    r"|deshaz|recupera|crea|avisa\w*|recuerda\w*|cancela|para|deten|borra|pausa|sigue|siguiente|anterior|reproduce|olvida\w*|apunta|memoriza|aprende|mas volumen|menos volumen|escritorio|pantalla completa|apaga\w*|reinicia\w*|suspende)\b")
+EQUIPO = r"(?:ordenador|pc|equipo|portatil|computadora|maquina|sistema)"
 
 
 def intenta(texto, h):
@@ -120,8 +121,10 @@ def intenta(texto, h):
             o._i3msg("kill")
         return h.n.enseguida(original, "Cerrar la ventana", cierra, "Cerrada.")
     if m := re.fullmatch(r"cierra(?: el| la)? (.+)", t):
-        if (v := h.busca_ventana(m[1], unica=True)) is not None:
-            return h.n.enseguida(original, f"Cerrar {m[1]}", lambda o: o.cierra_ventana(v, m[1]), "Cerrado.")
+        if vs := h.busca_ventanas(m[1], programa=True):
+            return h.n.enseguida(original, f"Cerrar {m[1]}", lambda o: o.cierra_ventanas(vs, m[1]), "Cerrado.")
+    if m := re.fullmatch(rf"(apaga|apagame|reinicia|reiniciame|suspende)(?: ya)? (?:el |la |mi |este )?{EQUIPO}(?: ya| ahora)?", t):
+        return h.n.energia({"apaga": "poweroff", "reini": "reboot", "suspe": "suspend"}[m[1][:5]])
     if m := re.fullmatch(r"(?:(?:ve|cambia|vete|pasa|llevame)(?:te)? al? (?:el )?)?(?:escritorio|espacio)(?: de trabajo)?(?: numero)? (\w+)", t):
         n = NUM.get(m[1], int(m[1]) if m[1].isdigit() else None)
         if n is not None:
@@ -131,8 +134,8 @@ def intenta(texto, h):
         if n is not None:
             return h.n.enseguida(original, f"Mover la ventana al {n}", i3(f"move container to workspace number {n}"), f"Movida al {n}.")
     if m := re.fullmatch(r"(?:ve|cambia|vuelve|pasa|enfoca)(?:te)? (?:al? |el |la )*(.+)", t):
-        if (v := h.busca_ventana(m[1])) is not None:
-            return h.n.enseguida(original, f"Ir a {m[1]}", lambda o: o.enfoca(v, m[1]), "Aquí está.")
+        if vs := h.busca_ventanas(m[1]):
+            return h.n.enseguida(original, f"Ir a {m[1]}", lambda o: o.enfoca(vs[0], m[1]), "Aquí está.")
     if re.fullmatch(r"(abre|ensename) (el |la )?(ultim[oa]|lo ultimo)( archivo| descarga)?( que (he |has )?(descargue|descargaste|descargado|baje|bajado)| descargad[oa]| de descargas)?", t):
         return h.n.enseguida(original, "Abrir la última descarga", lambda o: o.abre_ultimo())
     if m := re.fullmatch(r"abre (?:la carpeta (?:de )?)?(descargas|documentos|imagenes|musica|videos|escritorio)", t):

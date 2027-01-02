@@ -935,6 +935,17 @@ class Nucleo:
         self.tareas.lanza(f"Pon música: {que}", f"Música: {que}", hace, privada=self.en_privado)
         return f"Pongo {que}."
 
+    def energia(self, que):
+        """Apaga, reinicia o suspende el PC porque lo ha mandado el usuario: sin preguntar, pero con tiempo de decir «para»."""
+        self.di({"poweroff": "Apago el equipo, señor.", "reboot": "Reinicio el equipo, señor.", "suspend": "Suspendo el equipo, señor."}[que])
+        if self.cancel.wait(3):
+            raise Cancelado()
+        r = subprocess.run(["systemctl", que], capture_output=True, text=True, timeout=20)
+        if r.returncode:
+            self.ov.log("error", r.stderr.strip()[:200])
+            return "El sistema no me ha dejado. Mire el panel."
+        return ""
+
     def mira(self):
         """Enseña una foto de la pantalla virtual."""
         import subprocess
@@ -979,7 +990,7 @@ class Nucleo:
                 self.en_privado = False
             if r is not None:
                 return r
-            self.h.lanzadas.append(self.tareas.lanza(texto, "Encargo privado", sitio="pantalla", privada=True))
+            self.h.lanzadas.append(self.tareas.lanza(texto, "Encargo privado", sitio="pantalla", privada=True, dicha=texto))
             return ""
         if SIGUE.fullmatch(p) and self.tareas and not self.tareas.en_pantalla() and (t := self.tareas.a_medias()):
             self.h.lanzadas.append(self.tareas.retoma(t))
@@ -994,7 +1005,7 @@ class Nucleo:
                 de_claude = self.claude.lista() and not self.claude.fue_opus
             else:                       # no es el cerebro principal: se le encarga directamente a él
                 self.asienta(0)
-                self.h.lanzadas.append(self.tareas.lanza(tarea, tarea[:45], sitio="pantalla", con_claude=True, opus=self.dificil(texto)))
+                self.h.lanzadas.append(self.tareas.lanza(tarea, tarea[:45], sitio="pantalla", con_claude=True, opus=self.dificil(texto), dicha=tarea))
                 r = "Se lo paso a Claude."
         else:
             if rapidas.intenta(texto, None):        # ¿lo sería? Sin hacerla todavía
@@ -1006,7 +1017,7 @@ class Nucleo:
                 t = DE_FONDO.sub(" ", texto).strip(" ,.")
                 if len(t.split()) > 1:
                     self.asienta(0)
-                    self.tareas.lanza(t[0].upper() + t[1:], re.sub(r"\s*\b(?:de|en|desde)?\s*https?://(?:www\.)?([^/\s:]+)\S*", r" de \1", t).capitalize())
+                    self.tareas.lanza(t[0].upper() + t[1:], re.sub(r"\s*\b(?:de|en|desde)?\s*https?://(?:www\.)?([^/\s:]+)\S*", r" de \1", t).capitalize(), dicha=t)
                     r = "Me pongo con ello. Le aviso al terminar."
             if r is None and self.recetas and (pasos := self.recetas.busca(texto)):
                 self.asienta()

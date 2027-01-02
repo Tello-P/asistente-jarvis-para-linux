@@ -17,7 +17,7 @@ def h(monkeypatch):
     n = S(avisos=S(lista=lambda: avisos), tareas=S(activas=lambda: []), enseguida=lambda o, t, f, d="": hecho.append(t) or d or t)
     monkeypatch.setattr(R, "_volumen", hecho.append)
     return S(n=n, hecho=hecho, avisos=avisos, suena=suena, busca_app=lambda x: (x, 1.0 if x == "firefox" else 0.3),
-             busca_ventana=lambda x, unica=False: 5 if x == "firefox" else None,
+             busca_ventanas=lambda x, programa=False: [5] if x == "firefox" else [],
              usar=lambda q, a, **k: ("ok" if suena[0] else "Error: no", None))
 
 
@@ -65,8 +65,8 @@ def test_cerrar_un_programa_mira_el_programa_y_no_el_titulo(monkeypatch):
     arbol = {"nodes": [v(1, "firefox", "Telegram Web"), v(2, "code", "a"), v(3, "code", "b"), v(4, "Gimp", "x")]}
     monkeypatch.setattr(M.Herramientas, "_i3msg", lambda h, *a: json.dumps(arbol))
     x = M.Herramientas({}, None, Ov(), None, None, None)
-    assert x.busca_ventana("telegram") == 1 and x.busca_ventana("telegram", unica=True) is None
-    assert x.busca_ventana("gimp", unica=True) == 4 and x.busca_ventana("code", unica=True) is None        # hay dos: ¿cuál?
+    assert x.busca_ventanas("telegram") == [1] and x.busca_ventanas("telegram", programa=True) == []
+    assert x.busca_ventanas("gimp", programa=True) == [4] and x.busca_ventanas("code", programa=True) == [2, 3]
 
 
 def test_manda_en_otros_reproductores(monkeypatch):

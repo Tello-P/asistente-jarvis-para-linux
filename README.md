@@ -127,7 +127,7 @@ No se despierta: baja `umbral_es` (0.4) o `umbral` (0.2, pronunciación inglesa)
 
 ## Seguridad y privacidad
 
-- Actúa con tu usuario. `confirmar` en `[seguridad]` decide cuándo pregunta: `"minimo"` (sudo, borrar o sobrescribir, apagar, contraseñas y pagos), `"riesgo"` (además, comandos que no sean de lectura, cerrar ventanas, enviar mensajes) o `"siempre"`. Sin respuesta en 30 s es que no; en un encargo insiste dos veces más (3 minutos en total).
+- Actúa con tu usuario. `confirmar` en `[seguridad]` decide cuándo pregunta: `"minimo"` (sudo, borrar o sobrescribir, apagar, contraseñas y pagos), `"riesgo"` (además, comandos que no sean de lectura, cerrar ventanas, enviar mensajes) o `"siempre"`. **Una orden directa no se pregunta**: «apaga el ordenador», «cierra Firefox», «elimina ese archivo», «envía el correo» (salvo con `"siempre"`). Se sigue preguntando lo que no has mandado tú, los pagos, las contraseñas, `sudo` y lo que no se puede deshacer. Al apagar tienes 3 s para decir «para». Sin respuesta en 30 s es que no; en un encargo insiste dos veces más (3 minutos en total).
 - `sudo` abre una ventana de contraseña que ni Jarvis ni Claude ven.
 - Lo que borran sus comandos con `rm` va a la papelera. Con `sudo rm` o `/usr/bin/rm` se destruye.
 - La huella de tu voz no sale del PC. Es para que no obedezca a la tele, no una contraseña: una grabación tuya podría engañarla.

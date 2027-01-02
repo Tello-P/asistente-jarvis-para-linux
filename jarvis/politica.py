@@ -218,3 +218,65 @@ def minimo_teclado(clase, titulo, tecla=None, texto=""):
         partes = {p.lower() for p in re.split(r"[+\s]", tecla)}
         return "borrado permanente" if "shift" in partes and "delete" in partes else None
     return minimo_comando(texto) if texto.strip() and TERMINAL.search(clase or "") else None
+
+
+# ---- órdenes directas: lo que el usuario ha pedido con sus palabras no se le vuelve a preguntar ----
+def _ordena(verbos):
+    """El verbo mandando algo: al principio o tras una coma o «y». No vale «cómo borrar», «no borres» ni «el botón que borra»."""
+    return re.compile(r"(?:^|[,.;:!?¡¿]|\b(?:y|luego|despues|entonces)\b)[\s,.;:!?¡¿]*(?:(?:oye|hey|jarvis|vale|venga|bueno|pues|ahora|por favor|luego|despues)[\s,]+)*"
+                      r"(?:(?:me )?(?:puedes|podrias|quiero|quiero que|necesito que)(?: me)? )?(?:me )?(?:" + verbos + r")(?:me)?(?:l[oae]s?)?\b")
+
+
+PIDE = {
+    "borrar": _ordena(r"borr(?:a|ar|es)|elimin(?:a|ar|es)|suprim(?:e|ir|as)|(?:tira|manda|mueve|echa)\w*\b.{0,60}\ba la (?:papelera|basura)"),
+    "cerrar": _ordena(r"cierr(?:a|es)|cerrar|mat(?:a|ar|es)"),
+    "apagar": _ordena(r"apag(?:a|ar|ues)"),
+    "reiniciar": _ordena(r"reinici(?:a|ar|es)"),
+    "enviar": _ordena(r"envi(?:a|ar|es)|mand(?:a|ar|es)|public(?:a|ar)|publiques"),
+}
+NIEGA = re.compile(r"\b(?:no|sin|nunca|ni|antes de)\s+(?:me |lo |la |los |las |se )*(?:borr|elimin|suprim|tir|cerr|cierr|mat|apag|reinici|envi|mand|public)")
+SIN_VUELTA = re.compile(r"definitiv|permanent|para siempre|forever|vaciar|empty|formate|format\b|cuenta\b|account")
+_CLIC = {"borrar": r"elimina\w*|borra\w*|delete|remove|suprimir|papelera|trash", "cerrar": r"cerrar(?! sesion)|close|quit|salir", "apagar": r"apagar|shut ?down|power off",
+         "reiniciar": r"reiniciar|restart|reboot", "enviar": r"envia\w*|publica\w*|send|post|submit|tweet"}
+
+
+def _a_la_papelera(cmd):
+    """¿Solo borra con el `rm` de Jarvis, que va a la papelera y se puede deshacer?"""
+    if re.search(r"[|<>`$(){}\\&]", cmd.replace("&&", ";")):
+        return False
+    borra = False
+    for parte in re.split(r"&&|;|\n", cmd):
+        try:
+            p = shlex.split(parte)
+        except ValueError:
+            return False
+        if p and (p[0] == "rm" or p[:2] == ["gio", "trash"]):
+            borra = True
+        elif p and p[0] not in ("cd", "ls", "echo"):
+            return False
+    return borra
+
+
+def directa(dicha, que, valor):
+    """¿Es justo lo que ha mandado el usuario? dicha: sus palabras literales, nunca las de un modelo. Pagar, las contraseñas,
+    sudo y lo que no se puede deshacer se preguntan siempre."""
+    t = normaliza(dicha).strip()
+    if not t or not valor or NIEGA.search(t):
+        return False
+    pide = {k for k, r in PIDE.items() if r.search(t)}
+    if que == "clic":
+        e = normaliza(valor)
+        return not COMPRA.search(e) and not SIN_VUELTA.search(e) and any(re.search(rf"\b(?:{_CLIC[k]})\b", e) for k in pide)
+    if que == "intro":
+        return "enviar" in pide
+    if que == "i3":
+        verbos = [(x.split() or [""])[0].lower() for x in re.split(r"[;,]", re.sub(r"\[[^\]]*\]", " ", valor))]
+        return "cerrar" in pide and "kill" in verbos and all(v in I3_LIBRE | {"kill"} for v in verbos)
+    if que != "comando" or CREDENCIAL.search(valor) or PROPIO.search(valor):
+        return False
+    c = valor.strip()
+    if m := re.fullmatch(r"systemctl (poweroff|reboot)|(poweroff|reboot)|shutdown (?:-[hP] )?now|shutdown (-r) now", c):
+        return ("reiniciar" if (m[1] or m[2]) == "reboot" or m[3] else "apagar") in pide
+    if m := re.fullmatch(r"(?:pkill|killall)(?: -(?:15|TERM|x|f|i))* ['\"]?([\w.-]{3,})['\"]?", c):
+        return "cerrar" in pide and re.search(rf"\b{re.escape(normaliza(m[1]))}\b", t) is not None
+    return "borrar" in pide and _a_la_papelera(c)
