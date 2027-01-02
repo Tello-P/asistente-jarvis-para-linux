@@ -45,6 +45,17 @@ LEER = """(desde) => {
 }"""
 
 
+# Milisegundos desde el último cambio de la página, o 0 si aún se está cargando.
+SIN_CAMBIOS = """() => {
+  if (!window.__jarvis) {
+    window.__jarvis = performance.now();
+    new MutationObserver(() => { window.__jarvis = performance.now(); }).observe(document, {subtree: true, childList: true, characterData: true});
+  }
+  return document.readyState === 'loading' ? 0 : performance.now() - window.__jarvis;
+}"""
+PESAN = {"document", "script", "xhr", "fetch"}         # las peticiones que pueden traer contenido; fuera imágenes, vídeo y anuncios
+
+
 def ejecutable(cfg):
     if cfg["programa"]:
         return shutil.which(cfg["programa"])
@@ -177,6 +188,7 @@ class Navegador:
         self.pestanas += 1
         p.on("close", lambda _: setattr(self, "pestanas", max(0, self.pestanas - 1)))
         p.bajadas = []
+        self._vigila(p)
 
         async def baja(d):
             destino = libre((carpeta or carpeta_descargas()) / nombre_limpio(d.suggested_filename))
@@ -185,6 +197,23 @@ class Navegador:
             p.bajadas.append(str(destino))
         p.on("download", lambda d: asyncio.ensure_future(baja(d)))
         return p
+
+    @staticmethod
+    def _vigila(p):
+        """Apunta qué contenido está pidiendo la página, para saber si ha terminado (`_quieta`)."""
+        p.pedidas, p.veces = {}, {}
+
+        def pide(r):
+            if r.resource_type in PESAN:
+                u = r.url.split("?")[0]
+                if r.is_navigation_request() and r.frame == p.main_frame:
+                    p.pedidas.clear()
+                    p.veces.clear()
+                p.pedidas[r] = u, time.monotonic()
+                p.veces[u] = p.veces.get(u, 0) + 1
+        p.on("request", pide)
+        for fin in ("requestfinished", "requestfailed"):
+            p.on(fin, lambda r: p.pedidas.pop(r, None))
 
     async def ir(self, p, url):
         if urlparse(url).scheme not in ("http", "https"):
@@ -202,12 +231,21 @@ class Navegador:
         return await self.leer(p)
 
     @staticmethod
-    async def _quieta(p):
-        """Espera un poco a que la página termine de pintarse."""
-        try:
-            await p.wait_for_load_state("networkidle", timeout=2500)
-        except Exception:
-            pass
+    async def _quieta(p, maximo=2.5, calma=0.35):
+        """Espera a que la página termine de pintarse: ni cambia ni espera contenido. «networkidle» no sirve con las que
+        preguntan al servidor sin parar (correo, música, chats): agotaba siempre el tiempo."""
+        fin, limpia = time.monotonic() + maximo, None
+        while (ahora := time.monotonic()) < fin:
+            # Lo que se repite cada poco o lleva rato abierto es un sondeo, no contenido que esté por llegar.
+            esperando = any(ahora - t < maximo and p.veces.get(u, 0) < 4 for u, t in p.pedidas.values())
+            limpia = None if esperando else limpia or ahora
+            try:
+                quieta = await p.evaluate(SIN_CAMBIOS) >= calma * 1000
+            except Exception:               # está cambiando de página
+                quieta, limpia = False, None
+            if quieta and limpia and ahora - limpia >= calma:
+                return
+            await asyncio.sleep(0.05)
 
     async def leer(self, p, buscar="", maximo=110):
         p.els, textos = {}, []
@@ -241,14 +279,14 @@ class Navegador:
         marco, e = self.elemento(p, n)
         ctx, antes = p.context, set(p.context.pages)
         await marco.locator(f'[data-jarvis="{int(n)}"]').first.click(timeout=8000)
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.1)        # que le dé tiempo a empezar a pedir lo que sea
+        await self._quieta(p)
         nuevas = [x for x in ctx.pages if x not in antes]
         if nuevas:                      # abrió otra pestaña: se sigue en la misma
             url = nuevas[0].url
             await nuevas[0].close()
             if url.startswith("http"):
                 return await self.ir(p, url)
-        await self._quieta(p)
         return await self.leer(p)
 
     async def escribir(self, p, n, texto, intro):
@@ -260,7 +298,7 @@ class Navegador:
             await c.fill(texto)
         if intro:
             await c.press("Enter")
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.1)
             await self._quieta(p)
             return await self.leer(p)
         return "Escrito"
