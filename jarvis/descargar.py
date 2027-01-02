@@ -14,7 +14,9 @@ def intenta(nombre, f):
             return f()
         except Exception as e:
             err = e
-            time.sleep(20 * (n + 1))
+            if n < 3:
+                print(f"  ha fallado ({e!r:.150}); lo repito en {20 * (n + 1)} s", flush=True)
+                time.sleep(20 * (n + 1))
     sys.exit(f"No se ha podido descargar {nombre}: {err}")
 
 

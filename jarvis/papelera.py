@@ -50,6 +50,9 @@ def tira(rutas):
                 raise OSError("está en otro disco y es demasiado grande para la papelera")
             n, i = p.name, 2
             while True:
+                if os.path.lexists(PAPELERA / "files" / n):     # resto sin su ficha: moverlo encima lo metería dentro
+                    n, i = f"{p.stem}.{i}{p.suffix}", i + 1
+                    continue
                 try:
                     f = os.open(PAPELERA / "info" / f"{n}.trashinfo", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                     break
@@ -57,7 +60,12 @@ def tira(rutas):
                     n, i = f"{p.stem}.{i}{p.suffix}", i + 1
             with os.fdopen(f, "w") as g:
                 g.write(f"[Trash Info]\nPath={quote(str(p))}\nDeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
-            shutil.move(str(p), str(PAPELERA / "files" / n))
+            try:
+                shutil.move(str(p), str(PAPELERA / "files" / n))
+            except OSError:
+                if os.path.lexists(p):              # no se ha podido: fuera la ficha, que no señala a nada
+                    (PAPELERA / "info" / f"{n}.trashinfo").unlink(missing_ok=True)
+                raise
             hechos.append([str(p), n])
         except OSError as e:
             mal.append(f"{r}: {e.strerror or e}")
@@ -72,9 +80,14 @@ def deshaz():
         lineas = DIARIO.read_text().splitlines()
     except OSError:
         return None
-    if not lineas:
+    while lineas:
+        try:
+            ultimo = json.loads(lineas[-1])
+            break
+        except ValueError:              # se apagó a mitad de escribirla
+            lineas.pop()
+    else:
         return None
-    ultimo = json.loads(lineas[-1])
     bien = []
     if ultimo["tipo"] == "papelera":
         for ruta, n in ultimo["datos"]:

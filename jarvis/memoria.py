@@ -333,11 +333,11 @@ class Memoria:
         """Lo quita o, si se repite, lo pasa a la próxima vez."""
         with self.lock, self.db:
             f = self.db.execute("SELECT cuando,repetir FROM avisos WHERE id=?", (i,)).fetchone()
-            dias = {"diario": 1, "semanal": 7}.get(f[1]) if f and f[0] else None
+            dias = {"diario": 1, "laborables": 1, "semanal": 7}.get(f[1]) if f and f[0] else None
             if not dias:
                 return self.db.execute("DELETE FROM avisos WHERE id=?", (i,)).rowcount > 0
             t = datetime.fromtimestamp(f[0])
-            while t.timestamp() <= time.time():
+            while t.timestamp() <= time.time() or f[1] == "laborables" and t.weekday() > 4:
                 t += timedelta(days=dias)
             self.db.execute("UPDATE avisos SET cuando=? WHERE id=?", (t.timestamp(), i))
             return True

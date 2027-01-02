@@ -87,7 +87,7 @@ def _esquemas():
         "avisar": ("Programa un recordatorio: Jarvis lo dirá en voz alta a esa hora, o al encenderse si estaba apagado.",
                    m(texto=_s("qué recordarle, en infinitivo y de usted: «llamar a su madre»"),
                      cuando=_s("«AAAA-MM-DD HH:MM», «+10m», «+2h» o «encender» (la próxima vez que se encienda Jarvis)"),
-                     repetir=_s("si se repite", enum=["diario", "semanal"], opcional=True)), False),
+                     repetir=_s("si se repite", enum=["diario", "laborables", "semanal"], opcional=True)), False),
         "avisos": ("Lista los recordatorios programados, con su número.", m(), False),
         "quitar_aviso": ("Cancela un recordatorio programado. Para cambiarlo, quítalo y crea otro.", m(id=_n("número en avisos")), False),
         "esperar": ("Espera a que cambie la pantalla y se quede quieta (cargas, animaciones, resultados). Vuelve en cuanto ocurre y trae la imagen: no hace falta captura después.",
@@ -746,8 +746,10 @@ class Herramientas:
         ts = cuando_es(cuando)
         if ts and ts <= time.time():
             return f"Error: esa hora ya ha pasado; ahora es {fecha(time.time())}"
-        if repetir and (repetir not in ("diario", "semanal") or not ts):
-            return "Error: para repetir hacen falta fecha y hora, y «diario» o «semanal»"
+        if repetir and (repetir not in ("diario", "laborables", "semanal") or not ts):
+            return "Error: para repetir hacen falta fecha y hora, y «diario», «laborables» (de lunes a viernes) o «semanal»"
+        while repetir == "laborables" and time.localtime(ts).tm_wday > 4:       # el primero tampoco cae en fin de semana
+            ts = time.mktime((*(l := time.localtime(ts))[:2], l.tm_mday + 1, *l[3:6], 0, 0, -1))
         i = self.mem.avisar(texto, ts, repetir)
         self.ov.log("hace", f"Aviso {i}: {texto[:150]} · {fecha(ts)} {repetir}")
         return f"Programado: {fecha(ts)}{', ' + repetir if repetir else ''}"

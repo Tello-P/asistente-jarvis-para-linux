@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -75,7 +76,7 @@ TRAS_CORTE = "[Se ha cortado la conexión a media tarea. Mira cómo está todo y
 class Proceso:
     """Un `claude` abierto que acepta varias órdenes seguidas."""
     def __init__(self, orden, carpeta, env):
-        self.err = open(carpeta / "error.log", "w+")
+        self.err = tempfile.TemporaryFile("w+", dir=carpeta, errors="replace")      # uno por proceso: trabajan varios a la vez
         self.p = subprocess.Popen(orden, cwd=carpeta, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=self.err, start_new_session=True)
         self.eventos = queue.Queue()

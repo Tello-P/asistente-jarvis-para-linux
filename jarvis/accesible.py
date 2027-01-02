@@ -3,6 +3,7 @@ Una petición JSON por línea en stdin, una respuesta por línea en stdout."""
 import json
 import sys
 import time
+from collections import deque
 
 import gi
 gi.require_version("Atspi", "2.0")
@@ -38,9 +39,9 @@ def ventana(pid, titulo):
 
 
 def recorre(raiz, maximo, limite):
-    fin, res, cola = time.time() + limite, [], [raiz]
+    fin, res, cola = time.time() + limite, [], deque([raiz])
     while cola and len(res) < maximo and time.time() < fin:
-        n = cola.pop(0)
+        n = cola.popleft()
         try:
             est = n.get_state_set()
             rol = n.get_role()

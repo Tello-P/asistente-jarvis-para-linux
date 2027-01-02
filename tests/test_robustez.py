@@ -54,3 +54,67 @@ def test_un_fallo_interno_no_deja_sordo(n):  # noqa: F811
     n.cola.put("rota"); n.cola.put("buena")
     espera(lambda: hechas == ["buena"])
     assert not n.ocupado
+
+
+def test_aprender_la_voz_no_cuenta_los_trozos_cortos(tmp_path, monkeypatch):
+    """Con muchas frases de menos de 1 s guardaba una huella vacía y Jarvis dejaba de hacer caso a todos."""
+    import numpy as np
+
+    from jarvis import quien
+    monkeypatch.setattr(quien, "HUELLA", tmp_path / "v.npy")
+    monkeypatch.setattr(quien.Quien, "vector", lambda s, a: (np.array([1.0, 0.0]), len(a) / quien.HZ))
+    q = quien.Quien(0.45)
+    q.empieza()
+    for _ in range(40):
+        assert q.añade(np.ones(8000, np.float32)) == 15
+    assert q.añade(np.ones(quien.HZ * 8, np.float32)) == 7 and q.añade(np.ones(quien.HZ * 8, np.float32)) == 0
+    assert np.isfinite(quien.Quien(0.45).huella).all()
+    for malo in (np.array([np.nan, 1.0]), None):        # una huella ya estropeada no le deja sordo
+        np.save(tmp_path / "v.npy", malo) if malo is not None else (tmp_path / "v.npy").write_bytes(b"roto")
+        assert quien.Quien(0.45).huella is None
+
+
+def test_papelera_con_restos_y_diario_a_medias(tmp_path, monkeypatch):
+    from jarvis import papelera
+    monkeypatch.setattr(papelera, "PAPELERA", tmp_path / "Trash")
+    monkeypatch.setattr(papelera, "DIARIO", tmp_path / "d.jsonl")
+    (tmp_path / "Trash/files/cosa").mkdir(parents=True)     # un resto sin ficha con el mismo nombre
+    f = tmp_path / "casa/cosa"
+    f.parent.mkdir(); f.write_text("mía")
+    assert papelera.tira([f]) == [] and not list((tmp_path / "Trash/files/cosa").iterdir())
+    with open(papelera.DIARIO, "a") as d:
+        d.write('{"ts": 1, "tipo": "pape')                  # se apagó a mitad de escribir
+    assert "cosa" in papelera.deshaz() and f.read_text() == "mía"
+    papelera.DIARIO.write_text("basura")
+    assert papelera.deshaz() is None
+
+
+def test_si_no_se_puede_tirar_no_queda_ficha(tmp_path, monkeypatch):
+    from jarvis import papelera
+    monkeypatch.setattr(papelera, "PAPELERA", tmp_path / "Trash")
+    monkeypatch.setattr(papelera, "DIARIO", tmp_path / "d.jsonl")
+    (tmp_path / "x").write_text("a")
+
+    def falla(*a):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(papelera.shutil, "move", falla)
+    assert papelera.tira([tmp_path / "x"]) and not list((tmp_path / "Trash/info").iterdir()) and not papelera.DIARIO.exists()
+
+
+def test_aviso_laborable(tmp_path):
+    """De lunes a viernes, también la primera vez."""
+    import time
+
+    from jarvis.herramientas import Herramientas
+    from jarvis.memoria import Memoria
+    from tests.test_herramientas import Ov
+    mem = Memoria(tmp_path / "m.db", {}, lambda t: [1.0])
+    h = Herramientas({}, None, Ov(), mem, None, threading.Event())
+    sabado = time.mktime((2030, 1, 5, 8, 30, 0, 0, 0, -1))
+    assert time.localtime(sabado).tm_wday == 5
+    assert "lunes 07/01/2030 a las 08:30, laborables" in h._avisar("fichar", time.strftime("%Y-%m-%d %H:%M", time.localtime(sabado)), "laborables")
+    i = mem.avisar("fichar", time.time() - 60, "laborables")
+    mem.aviso_dado(i)
+    otra = time.localtime(next(c for j, _, c, _ in mem.avisos() if j == i))
+    assert otra.tm_wday < 5 and time.mktime(otra) > time.time()
+    assert h._avisar("x", "+10m", "a diario").startswith("Error")

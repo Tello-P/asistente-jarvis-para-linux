@@ -15,8 +15,21 @@ HZ = 16000
 class Quien:
     def __init__(self, umbral):
         self.umbral, self.s, self.lock = umbral, None, threading.Lock()
-        self.huella = np.load(HUELLA) if HUELLA.exists() else None
+        self.huella = self._guardada()
         self.muestras = None            # audios que se van juntando al aprender
+
+    @staticmethod
+    def _guardada():
+        if not HUELLA.exists():
+            return None
+        try:
+            h = np.load(HUELLA)
+            if h.ndim == 1 and np.isfinite(h).all():
+                return h
+        except (OSError, ValueError, EOFError):
+            pass
+        print("La huella de tu voz está estropeada: di «aprende mi voz» para repetirla. Mientras, atiendo a cualquiera", flush=True)
+        return None
 
     def _carga(self):
         with self.lock:
@@ -60,11 +73,12 @@ class Quien:
 
     def añade(self, audio):
         """Suma una frase. Devuelve los segundos que faltan; al llegar a 0 guarda la huella."""
-        self.muestras.append(audio)
+        if len(audio) >= HZ:            # en menos de 1 s no hay voz que medir: no cuenta
+            self.muestras.append(audio)
         falta = 15 - sum(map(len, self.muestras)) / HZ
         if falta > 0:
             return falta
-        vs = [self.vector(a)[0] for a in self.muestras if len(a) >= HZ]
+        vs = [self.vector(a)[0] for a in self.muestras]
         self.muestras = None
         h = np.mean(vs, axis=0)
         h /= np.linalg.norm(h)

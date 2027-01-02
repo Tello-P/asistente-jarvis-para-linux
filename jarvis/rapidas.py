@@ -184,7 +184,7 @@ def intenta(texto, h):
     if re.fullmatch(r"(cuanta |como va la |que )?bateria( me)?( queda| tengo| hay)?", t):
         return _bateria()
     if m := re.match(r"(?:recuerda|acuerdate de|apunta|memoriza)(?: de)? que (.+)", t):
-        if re.search(r"\b(a las? \d+|a las? (una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)|manana|esta (tarde|noche)|dentro de|en \d+ (minutos?|horas?))\b", t):
+        if re.search(r"\b(a las? \d+|a las? (una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)|manana|esta (tarde|noche)|el (lunes|martes|miercoles|jueves|viernes|sabado|domingo)|dentro de|en \d+ (minutos?|horas?))\b", t):
             return None             # quizá quiere un aviso: lo decide el modelo
         dato = original[re.search(r"\bque\b", original, re.I).end():].strip()
         h.usar("recordar", {"texto": dato[0].upper() + dato[1:]})
