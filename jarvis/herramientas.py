@@ -53,8 +53,8 @@ def cuando_es(s):
     s = s.strip().lower()
     if s == "encender":
         return None
-    if m := re.fullmatch(r"\+\s*(\d+)\s*(m|min|h|d)", s):
-        return time.time() + int(m[1]) * {"h": 3600, "d": 86400}.get(m[2], 60)
+    if re.fullmatch(r"\+(\s*\d+\s*(s|seg|segundos?|m|min|minutos?|h|horas?|d|d[ií]as?))+", s):      # «+10m», «+1h30m», «+2 horas»
+        return time.time() + sum(int(n) * {"s": 1, "h": 3600, "d": 86400}.get(u, 60) for n, u in re.findall(r"(\d+)\s*([a-z])", s))
     try:
         return time.mktime(time.strptime(s.replace("t", " ")[:16], "%Y-%m-%d %H:%M"))
     except ValueError:
@@ -126,6 +126,28 @@ VISUALES = {"pasos", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scrol
 TOCA_VENTANAS = re.compile(r"\b(xdotool|ydotool|xte|wmctrl|xdg-open|gtk-launch|gio (open|launch)|i3-msg|i3)\b")
 SOLO_ESPERA = re.compile(r"\s*sleep\s+(\d+(?:\.\d+)?)([sm]?)\s*;?\s*$")
 MINIMO = 10             # bloques de 8x8 que tienen que cambiar para que cuente
+
+
+class Salida:
+    """Lee la salida de un comando según llega. Guarda el principio y el final: un comando desbocado no puede llenar la memoria."""
+    PRINCIPIO, FINAL = 16000, 8000
+
+    def __init__(self, tubo):
+        self.tubo, self.a, self.b = tubo, b"", b""
+        self.hilo = threading.Thread(target=self._lee, daemon=True)
+        self.hilo.start()
+
+    def _lee(self):
+        with self.tubo:
+            while x := self.tubo.read1(65536):
+                falta = self.PRINCIPIO - len(self.a)
+                if falta > 0:
+                    self.a, x = self.a + x[:falta], x[falta:]
+                if x:
+                    self.b = (self.b + x)[-self.FINAL:]
+
+    def texto(self):
+        return (self.a + self.b).decode(errors="replace")
 
 
 class Herramientas:
@@ -542,29 +564,51 @@ class Herramientas:
         return "Pulsado"
 
     # ---- sistema ----
+    _apps = None, {}                # (cuándo cambiaron las carpetas, {id: nombres}): leer cientos de archivos en cada «abre…» se nota
+
     def apps(self):
-        res = {}
+        """{id del .desktop: [nombres normalizados]}. Como manda el estándar, el primero que aparece tapa a los demás, aunque esté oculto."""
+        def cambio(d):
+            try:
+                return d.stat().st_mtime_ns
+            except OSError:
+                return None
+        sello = [(str(d), cambio(d)) for d in APPS]
+        if Herramientas._apps[0] == sello:
+            return Herramientas._apps[1]
+        res, vistos = {}, set()
         for d in APPS:
             for f in d.glob("*.desktop") if d.is_dir() else ():
-                if f.stem in res:
+                if f.stem in vistos:
                     continue
                 try:
                     t = f.read_text(errors="replace").split("\n[Desktop Action")[0]
                 except OSError:
                     continue
+                vistos.add(f.stem)
                 if re.search(r"^(NoDisplay|Hidden)=true", t, re.M):
                     continue
                 res[f.stem] = [politica.normaliza(x) for x in
                                re.findall(r"^(?:Name|Name\[es\]|GenericName\[es\]|GenericName)=(.+)$", t, re.M)]
+        Herramientas._apps = sello, res
         return res
 
     def busca_app(self, nombre):
-        """(id del .desktop, parecido 0-1)."""
+        """(id del .desktop, parecido 0-1). Entre varias que lo contienen gana la de nombre más corto: «code» es «Code - OSS», no «Code::Blocks IDE»."""
         n = politica.normaliza(nombre).strip(" .")
         mejor = (None, 0.0)
+        if not n:
+            return mejor
+        palabra, parecido = re.compile(rf"\b{re.escape(n)}\b"), difflib.SequenceMatcher(None, b=n)
         for ident, nombres in self.apps().items():
             for c in nombres + [ident.lower().split(".")[-1]]:
-                p = 1.0 if c == n else 0.92 if re.search(rf"\b{re.escape(n)}\b", c) else difflib.SequenceMatcher(None, n, c).ratio()
+                if c == n:
+                    return ident, 1.0
+                if palabra.search(c):
+                    p = 0.92 + 0.07 * len(n) / len(c)
+                else:
+                    parecido.set_seq1(c)
+                    p = parecido.ratio() if parecido.real_quick_ratio() > mejor[1] and parecido.quick_ratio() > mejor[1] else 0
                 if p > mejor[1]:
                     mejor = (ident, p)
         return mejor
@@ -642,22 +686,29 @@ class Herramientas:
         env = {**(self.env or os.environ), "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat", "JARVIS_PYTHON": sys.executable}
         self.proc = p = subprocess.Popen(["bash", "-c", cmd], cwd=Path.home(), env=env, start_new_session=True,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        sal, aparte = Salida(p.stdout), False
         try:
             fin = time.time() + 180
-            while True:
-                try:
-                    sal = p.communicate(timeout=0.2)[0]
+            while sal.hilo.is_alive() or p.poll() is None:
+                if p.poll() is not None:            # ha acabado, pero algo lanzado con «&» conserva la salida: no se le espera
+                    sal.hilo.join(0.5)
+                    aparte = sal.hilo.is_alive()
                     break
-                except subprocess.TimeoutExpired:
-                    if self.cancel.is_set() or time.time() > fin:
-                        self.mata()
-                        if self.cancel.is_set():
-                            raise Cancelado()
-                        return ("Error: más de 3 minutos; detenido. Si es normal que tarde, repítelo con «nohup … > registro 2>&1 &» "
-                                "y mira el registro hasta que acabe")
+                if self.cancel.is_set() or time.time() > fin:
+                    self.mata()
+                    if self.cancel.is_set():
+                        raise Cancelado()
+                    return ("Error: más de 3 minutos; detenido. Si es normal que tarde, repítelo con «nohup … > registro 2>&1 &» "
+                            "y mira el registro hasta que acabe")
+                if sal.hilo.is_alive():
+                    sal.hilo.join(0.2)
+                else:
+                    time.sleep(0.05)
         finally:
             self.proc = None
-        t = sal.decode(errors="replace").strip()
+        t = sal.texto().strip()
+        if aparte:
+            t = f"{t}\n(sigue en marcha en segundo plano)".strip()
         if len(t) > 4000:
             t = t[:2500] + "\n[...]\n" + t[-1400:]
         return f"(código {p.returncode})\n{t}" if p.returncode else t or "Hecho, sin salida"
