@@ -84,4 +84,4 @@
 
 [pantalla]
 # panel = "abajo-derecha"
-# velocidad = 1600
+# velocidad = 3000         # píxeles por segundo del ratón; menos = más fácil de seguir con la vista

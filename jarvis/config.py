@@ -151,19 +151,59 @@ ANTES = {("claude", "experto"): "modelo_dificil", ("claude", "esfuerzo_experto")
          ("claude", "max_minutos"): "sin_respuesta_min"}
 
 
+# Opciones que solo admiten unos valores.
+VALORES = {
+    ("voz", "oido"): ("doble", "parakeet", "whisper"),
+    ("voz", "motor"): ("pocket", "piper"),
+    ("fondo", "donde"): ("virtual", "escritorio"),
+    ("seguridad", "confirmar"): ("minimo", "riesgo", "siempre"),
+    ("pantalla", "panel"): ("abajo-derecha", "abajo-izquierda", "arriba-derecha", "arriba-izquierda"),
+}
+
+
+def _parecida(mal, buenas):
+    import difflib
+    p = difflib.get_close_matches(str(mal), list(buenas), 1)
+    return f"; ¿querías decir «{p[0]}»?" if p else ""
+
+
+def _vale(seccion, clave, valor, defecto):
+    """Por qué no sirve ese valor, o "" si sirve."""
+    if (seccion, clave) in VALORES:
+        buenos = VALORES[seccion, clave]
+        return "" if valor in buenos else "tiene que ser " + " o ".join(f'"{x}"' for x in buenos)
+    numero = isinstance(valor, (int, float))        # True y False también lo son: «interrumpir = 1» vale
+    if isinstance(defecto, bool):
+        return "" if numero and valor in (0, 1) else "tiene que ser true o false"
+    if isinstance(defecto, (int, float)):
+        return "" if numero and not isinstance(valor, bool) else "tiene que ser un número, sin comillas"
+    nombre = {str: 'un texto entre comillas', list: "una lista: [\"a\", \"b\"]", dict: "una tabla: { a = \"b\" }"}[type(defecto)]
+    return "" if isinstance(valor, type(defecto)) else f"tiene que ser {nombre}"
+
+
 def cargar(ruta=None):
+    """Los valores por defecto con lo que diga el archivo encima. Un nombre desconocido lo para; un valor que no sirve se avisa y se ignora."""
     cfg = {k: dict(v) for k, v in DEFECTO.items()}
     ruta = Path(ruta or CONFIG)
     if ruta.exists():
-        for seccion, valores in tomllib.loads(ruta.read_text()).items():
+        try:
+            leido = tomllib.loads(ruta.read_text())
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+            raise SystemExit(f"{ruta}: no se entiende: {e}") from None
+        for seccion, valores in leido.items():
             if seccion not in cfg:
-                raise SystemExit(f"{ruta}: sección desconocida [{seccion}]")
+                raise SystemExit(f"{ruta}: sección desconocida [{seccion}]{_parecida(seccion, cfg)}")
+            if not isinstance(valores, dict):
+                raise SystemExit(f"{ruta}: «{seccion}» es una sección: escríbela como [{seccion}]")
             for clave, valor in valores.items():
                 clave = ANTES.get((seccion, clave), clave)
                 if (seccion, clave) == ("voz", "motor") and valor in ("doble", "whisper"):
                     clave = "oido"          # «motor» era el transcriptor
                 if clave not in cfg[seccion] and seccion != "pronunciacion":
-                    raise SystemExit(f"{ruta}: opción desconocida {seccion}.{clave}")
+                    raise SystemExit(f"{ruta}: opción desconocida {seccion}.{clave}{_parecida(clave, cfg[seccion])}")
+                if mal := _vale(seccion, clave, valor, DEFECTO[seccion].get(clave, "")):
+                    print(f"{ruta}: {seccion}.{clave} {mal}. Uso {cfg[seccion].get(clave)!r}", file=sys.stderr, flush=True)
+                    continue
                 cfg[seccion][clave] = valor
     DATOS.mkdir(parents=True, exist_ok=True, mode=0o700)
     return cfg
