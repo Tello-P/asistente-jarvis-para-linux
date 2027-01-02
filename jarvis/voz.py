@@ -381,7 +381,7 @@ def externo(cfg, audio):
     import io
     import wave
 
-    import requests
+    from .red import RED
     clave = CLAVE_VOZ.read_text().strip()
     f = io.BytesIO()
     with wave.open(f, "wb") as w:
@@ -389,7 +389,7 @@ def externo(cfg, audio):
         w.setsampwidth(2)
         w.setframerate(HZ)
         w.writeframes((audio * 32767).clip(-32768, 32767).astype(np.int16).tobytes())
-    r = requests.post(cfg["nube_url"].rstrip("/") + "/audio/transcriptions", timeout=(3, 6), allow_redirects=False,
+    r = RED.post(cfg["nube_url"].rstrip("/") + "/audio/transcriptions", timeout=(3, 6), allow_redirects=False,
                       headers={"Authorization": "Bearer " + clave}, files={"file": ("voz.wav", f.getvalue(), "audio/wav")},
                       data={"model": cfg["nube_modelo"], "language": "es", "temperature": "0",
                             "prompt": "Órdenes a Jarvis: abre Firefox, Spotify, YouTube."})

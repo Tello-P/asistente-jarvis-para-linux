@@ -888,7 +888,7 @@ class Nucleo:
             ctx = local.contexto(orden, charla=False)
             ctx[-1]["content"] += nota(t.hechos()) + vista
             try:
-                return Nube(self.cfg["nube"], t.h, ov, t.cancel).responder(ctx)
+                return Nube(self.cfg["nube"], t.h, ov, t.cancel, self.nube).responder(ctx)
             except NoDisponible as e:
                 ov.log("piensa", f"Nube no disponible ({e}). Sigo con el modelo local, más lento.")
         return local.responder(orden, nota(t.hechos()) + vista, charla=False)

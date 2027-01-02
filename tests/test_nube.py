@@ -188,3 +188,58 @@ def test_modelo_lento_pasa_al_siguiente(srv):
     t = time.time()
     assert n.responder(CTX) == "Rápido." and time.time() - t < 2
     assert [p[0]["model"] for p in ped] == ["a", "b"] and n.vetados["a"] > time.time() + 60
+
+
+def test_reutiliza_la_conexion_y_la_rehace_si_se_cae():
+    """Cada paso de una tarea no puede pagar otra vez el saludo TCP y TLS."""
+    from jarvis.red import Red
+    clientes = []
+
+    class M(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            clientes.append(self.client_address)
+            self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers()
+            self.wfile.write(b"{}")
+            if self.path == "/corta":       # cierra sin avisar, como un servidor que se cansa de esperar
+                self.close_connection = True
+        def log_message(self, *a): pass
+    s = ThreadingHTTPServer(("127.0.0.1", 0), M)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    r, u = Red(), f"http://127.0.0.1:{s.server_port}"
+    for camino in ("/", "/", "/corta", "/", "/"):
+        assert r.post(u + camino, json={}, timeout=3).status_code == 200
+    assert clientes[0] == clientes[1] == clientes[2] != clientes[3] == clientes[4]
+    s.shutdown(); s.server_close()
+
+
+def test_una_conexion_guardada_que_falla_se_repite_una_vez(monkeypatch):
+    import requests
+
+    from jarvis.red import Red
+    intentos = []
+
+    def post(s, u, **k):
+        intentos.append(s)
+        if len(intentos) == 2:
+            raise requests.ConnectionError("Connection reset by peer")
+        if len(intentos) > 3:
+            raise requests.ConnectTimeout("sin red")
+        return "bien"
+    monkeypatch.setattr(requests.Session, "post", post)
+    r = Red()
+    assert r.post("x") == r.post("x") == "bien" and len(intentos) == 3 and intentos[2] is not intentos[1]
+    with pytest.raises(requests.ConnectTimeout):        # sin red no se espera el doble
+        r.post("x")
+    assert len(intentos) == 4
+
+
+def test_los_encargos_comparten_los_modelos_agotados(srv):
+    n, guion, ped = srv
+    guion += [CUOTA, ok("Uno."), ok("Dos.")]
+    assert n.responder(CTX) == "Uno."
+    otra = nube.Nube(n.cfg, H(), Ov(), threading.Event(), n)
+    assert otra.responder(CTX) == "Dos."
+    assert [p[0]["model"] for p in ped] == ["a", "b", "b"]      # no vuelve a chocar con «a»

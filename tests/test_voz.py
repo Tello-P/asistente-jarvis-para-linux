@@ -71,12 +71,12 @@ def test_transcriptor_externo(monkeypatch, tmp_path):
     assert t(a) == "en local"                       # sin clave
     (tmp_path / "k").write_text("abc\n")
     visto = {}
-    monkeypatch.setattr(requests, "post", lambda u, **k: visto.update(u=u, **k) or S(raise_for_status=lambda: None, json=lambda: {"text": " Abre fire box "}))
+    monkeypatch.setattr(requests.Session, "post", lambda _, u, **k: visto.update(u=u, **k) or S(raise_for_status=lambda: None, json=lambda: {"text": " Abre fire box "}))
     assert t(a) == "Abre Firefox" and visto["u"] == "https://x.test/v1/audio/transcriptions" and visto["headers"]["Authorization"] == "Bearer abc"
 
     def cae(*a, **k):
         raise requests.ConnectionError
-    monkeypatch.setattr(requests, "post", cae)
+    monkeypatch.setattr(requests.Session, "post", cae)
     assert t(a) == "en local"
 
 

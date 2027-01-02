@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from .config import CONFIG, Cancelado
+from .red import RED
 
 CLAVE = CONFIG.parent / "clave-nube"
 EXTRA = "\n- «captura» te da una imagen de la pantalla: úsala si ver_pantalla no basta. Envía solo lo necesario."
@@ -79,12 +80,13 @@ def interpreta_error(codigo, cuerpo):
 
 
 class Nube:
-    def __init__(self, cfg, h, ov, cancel):
+    def __init__(self, cfg, h, ov, cancel, hermana=None):
+        """hermana: otra Nube con la que comparte qué modelos están agotados, para no volver a chocar con ellos en cada encargo."""
         self.cfg, self.h, self.ov, self.cancel = cfg, h, ov, cancel
         self.tools = [{"type": "function", "function": {"name": k, "description": d, "parameters": p}}
                       for k, (d, p, _) in h.lista(cfg["vision"]).items()]
-        self.sin_razonar = set()
-        self.vetados = {}               # modelo -> hora hasta la que no se prueba
+        self.sin_razonar = hermana.sin_razonar if hermana else set()
+        self.vetados = hermana.vetados if hermana else {}       # modelo -> hora hasta la que no se prueba
 
     def lista(self):
         return bool(self.cfg["activa"] and lee_clave())
@@ -98,7 +100,7 @@ class Nube:
 
         def envia():
             try:
-                r = requests.post(self.cfg["url"].rstrip("/") + "/chat/completions", json=cuerpo, allow_redirects=False,
+                r = RED.post(self.cfg["url"].rstrip("/") + "/chat/completions", json=cuerpo, allow_redirects=False,
                                   headers={"Authorization": "Bearer " + lee_clave()}, timeout=(5, self.cfg["contesta_s"]))
                 res["r"] = r.status_code, r.text
             except requests.RequestException as e:
