@@ -1,2 +1,6 @@
 #!/bin/sh
+# Siempre en la pantalla del usuario, aunque el comando trabaje en la virtual o sin ninguna.
+DISPLAY="${JARVIS_DISPLAY:-$DISPLAY}"
+export DISPLAY
+if [ -n "$JARVIS_XAUTHORITY" ]; then export XAUTHORITY="$JARVIS_XAUTHORITY"; elif [ -n "$JARVIS_DISPLAY" ]; then unset XAUTHORITY; fi
 exec zenity --password --title="Jarvis necesita permisos de administrador"

@@ -688,7 +688,8 @@ class Herramientas:
         base = self.env or os.environ
         if self.papel == "fondo" and not self.env:          # sin pantalla: un programa con ventana no puede salirle al usuario
             base = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-        env = {**base, "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat", "JARVIS_PYTHON": sys.executable}
+        env = {**base, "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat", "JARVIS_PYTHON": sys.executable,
+               "JARVIS_DISPLAY": os.environ.get("DISPLAY", ""), "JARVIS_XAUTHORITY": os.environ.get("XAUTHORITY", "")}      # para pedir la contraseña
         self.proc = p = subprocess.Popen(["bash", "-c", cmd], cwd=Path.home(), env=env, start_new_session=True,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         sal, aparte = Salida(p.stdout), False

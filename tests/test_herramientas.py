@@ -110,3 +110,17 @@ def test_si_el_lector_de_controles_no_arranca_no_insiste(tmp_path, monkeypatch):
     falso.write_text("#!/bin/sh\nread x\necho roto\n")      # contesta mal, pero vive: no se da por perdido
     e.sin_acc = 0.0
     assert e._accesible(v) == [] and not e.sin_acc
+
+
+@pytest.mark.parametrize("env", [None, {"DISPLAY": ":90", "XAUTHORITY": "/virtual"}])
+def test_la_contrasena_se_pide_en_la_pantalla_del_usuario(h, monkeypatch, tmp_path, env):
+    """También desde el segundo plano: en la pantalla virtual nadie vería la ventana."""
+    z = tmp_path / "zenity"
+    z.write_text("#!/bin/sh\necho \"[$DISPLAY|$XAUTHORITY]\"\n"); z.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("DISPLAY", ":0")
+    h.papel, h.env = "fondo", env
+    monkeypatch.setenv("XAUTHORITY", "/mia")
+    assert h._comando(str(M.BIN / "clave")) == "[:0|/mia]"
+    monkeypatch.delenv("XAUTHORITY")
+    assert h._comando(str(M.BIN / "clave")) == "[:0|]"
