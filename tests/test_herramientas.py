@@ -106,4 +106,7 @@ def test_si_el_lector_de_controles_no_arranca_no_insiste(tmp_path, monkeypatch):
     e.acc, e.env, e.sin_acc = None, None, 0.0
     v = {"pid": 1, "titulo": "x"}
     assert e._accesible(v) == [] and e._accesible(v) == [] and e._accesible(v) == []
-    assert marca.read_text().count("x") == 2
+    assert marca.read_text().count("x") == 2 and e.sin_acc
+    falso.write_text("#!/bin/sh\nread x\necho roto\n")      # contesta mal, pero vive: no se da por perdido
+    e.sin_acc = 0.0
+    assert e._accesible(v) == [] and not e.sin_acc

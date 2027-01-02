@@ -228,6 +228,7 @@ class Escritorio:
     def _accesible(self, v):
         if time.time() < self.sin_acc:
             return []
+        muertes = 0
         for _ in range(2):
             try:
                 if not self.acc or self.acc.poll() is not None:
@@ -236,12 +237,18 @@ class Escritorio:
                 self.acc.stdin.write(json.dumps({"pid": v["pid"], "titulo": v["titulo"]}).encode() + b"\n")
                 self.acc.stdin.flush()
                 if select.select([self.acc.stdout], [], [], 6)[0]:
-                    return json.loads(self.acc.stdout.readline())       # vacío = se ha cerrado: se intenta una vez más
-                self.acc.kill()
-            except (OSError, ValueError):
+                    if linea := self.acc.stdout.readline():
+                        return json.loads(linea)
+                    muertes += 1
+                else:
+                    self.acc.kill()             # un programa colgado: los demás pueden ir bien
+            except OSError:
+                muertes += 1
+            except ValueError:
                 pass
             self.acc = None
-        self.sin_acc = time.time() + 60         # no hay manera (falta at-spi2-core…): mientras, OCR sin perder el tiempo
+        if muertes == 2:
+            self.sin_acc = time.time() + 60     # no hay manera (falta at-spi2-core…): mientras, OCR sin perder el tiempo
         return []
 
     def elementos(self):
