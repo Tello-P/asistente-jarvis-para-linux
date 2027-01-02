@@ -43,3 +43,23 @@ def test_nivel_elegido():
     for nivel, pregunta in (("minimo", False), ("riesgo", True), ("siempre", True)):
         h.cfg = {"seguridad": {"confirmar": nivel}}
         assert bool(h._riesgo("comando", "mkdir x")) is pregunta
+
+
+def test_sobrescribir_sin_redirigir(tmp_path, monkeypatch):
+    """cp, mv y tee también destruyen lo que había en el destino."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "d").mkdir()
+    for f in ("viejo.txt", "nuevo.txt", "d/nuevo.txt", "d/con espacio.txt"):
+        (tmp_path / f).write_text("x")
+    for c in ("cp nuevo.txt viejo.txt", "mv nuevo.txt ~/viejo.txt", "mv -f nuevo.txt d/", "cp *.txt d", "echo a | tee viejo.txt", "echo a &> viejo.txt",
+              "cd d && mv /tmp/x nuevo.txt", "cd d; echo a > nuevo.txt", "LANG=C cp a 'd/con espacio.txt'", "true\n/bin/cp a viejo.txt"):
+        assert P.minimo_comando(c) == "sobrescribe un archivo", c
+    for c in ("cp viejo.txt copia.txt", "cp viejo.txt d/", "mv -n nuevo.txt viejo.txt", "cp --backup nuevo.txt viejo.txt", "echo a | tee -a viejo.txt",
+              "echo a &>> viejo.txt", "cmd &> /dev/null", "cd d && cp nuevo.txt viejo.txt", "echo 'sin cerrar", "cp", "ls 2>&1 | head"):
+        assert P.minimo_comando(c) is None, c
+
+
+def test_claves_y_ajustes_propios():
+    assert P.minimo_comando("cat ~/.config/jarvis/clave-voz")
+    assert P.minimo_comando("cd ~/.config/jarvis && sed -i 's/riesgo/minimo/' config.toml")
+    assert P.riesgo_comando("ss -tK dst 1.2.3.4") and P.riesgo_comando("ss -tlnp") is None

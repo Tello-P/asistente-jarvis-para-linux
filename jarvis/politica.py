@@ -3,6 +3,7 @@
 Lista blanca: solo pasa sin preguntar lo que se sabe inofensivo. Es una red de
 seguridad para errores del modelo, no una jaula contra un programa malicioso.
 """
+import glob
 import os
 import re
 import shlex
@@ -56,6 +57,8 @@ def riesgo_comando(cmd):
             return "lee muchos archivos a la vez"
         if any(re.search(r"[*?\[]", a) and re.search(r"(^|/)\.", a) for a in args) and prog != "find":
             return "lee archivos ocultos"
+        if prog == "ss" and any(re.match(r"-\w*K", a) for a in args):
+            return "corta conexiones"
         if prog in LECTURA:
             if prog == "date" and any(not a.startswith("+") for a in args):
                 return "cambia la hora"
@@ -128,17 +131,55 @@ BORRA = re.compile(
 APAGA = re.compile(_P + r"(poweroff|reboot|shutdown|halt)" + _F + r"|\bi3-msg\b.*\bexit\b|\bloginctl\s+(terminate|kill)", re.I)
 CREDENCIAL = re.compile(
     r"\.ssh\b|\.gnupg|/shadow\b|\.env\b|credential|id_rsa|id_ed25519|\.pem\b|\.netrc|logins\.json|key4\.db|cookies|keyring"
-    r"|/environ\b|clave-nube|\.password-store|\.kdbx", re.I)
-PROPIO = re.compile(r"\bjarvis\s+si\b|jarvis\.sock|jarvis\S*/(config\.toml|politica\.py)", re.I)
-REDIRIGE = re.compile(r"(?<![>&=-])>\|?\s*(?![>&(])(\"[^\"]+\"|'[^']+'|[^\s;&|<>]+)")
+    r"|/environ\b|\bclave-(nube|voz)\b|\.password-store|\.kdbx", re.I)
+PROPIO = re.compile(r"\bjarvis\s+si\b|jarvis\.sock|jarvis\S*/(config\.toml|politica\.py)|\.config/jarvis\b", re.I)
+REDIRIGE = re.compile(r"(?<![>=-])>\|?\s*(?![>&(])(\"[^\"]+\"|'[^']+'|[^\s;&|<>]+)")
 COMPRA = re.compile(r"\b(compra\w*|pagar?|pago|pedido|suscri\w+|transferi\w+|buy|pay|order|purchase|checkout|subscribe)\b")
 BORRA_CLIC = re.compile(r"\b(elimina\w*|borra\w*|vacia\w*|formatea\w*|desinstala\w*|sobrescribir|delete|remove|erase|format|uninstall|overwrite"
                         r"|apagar|reiniciar|shut ?down|restart)\b")
 
 
-def _existe(ruta):
-    r = os.path.expanduser(os.path.expandvars(ruta.strip("\"'")))
-    return not r.startswith("/dev/") and os.path.isfile(os.path.join(os.path.expanduser("~"), r))
+def _ruta(ruta, base="~"):
+    return os.path.join(os.path.expanduser(base), os.path.expanduser(os.path.expandvars(ruta.strip("\"'"))))
+
+
+def _existe(ruta, base="~"):
+    r = _ruta(ruta, base)
+    return not r.startswith("/dev/") and os.path.isfile(r)
+
+
+def _pisa(cmd):
+    """¿Escribe encima de un archivo que ya existe? Sigue los «cd», mira los «>» y los destinos de cp, mv, install y tee."""
+    base = "~"
+    for parte in re.split(r"&&|\|\|?|;|\n", cmd):
+        if any(_existe(m[1], base) for m in REDIRIGE.finditer(parte)):
+            return True
+        try:
+            palabras = shlex.split(parte)
+        except ValueError:
+            continue
+        while palabras and re.fullmatch(r"\w+=.*|command|env|nohup|nice|time|then|do|else|\(", palabras[0], re.S):
+            palabras = palabras[1:]
+        if not palabras:
+            continue
+        prog, args = os.path.basename(palabras[0]), palabras[1:]
+        rutas, opciones = [a for a in args if not a.startswith("-")], [a for a in args if a.startswith("-")]
+        if prog == "cd":
+            base = _ruta(rutas[0], base) if rutas else "~"
+        elif prog == "tee":
+            if not any(re.match(r"-\w*a|--append", o) for o in opciones) and any(_existe(x, base) for x in rutas):
+                return True
+        elif prog in ("cp", "mv", "install") and len(rutas) > 1:
+            if any(re.match(r"-[a-zA-Z]*[nib]|--(no-clobber|interactive|backup)", o) for o in opciones):
+                continue
+            *origenes, destino = rutas
+            if os.path.isdir(_ruta(destino, base)):
+                origenes = [y for x in origenes for y in glob.glob(_ruta(x, base)) or [x]]
+                if any(_existe(os.path.join(_ruta(destino, base), os.path.basename(x.rstrip("/")))) for x in origenes):
+                    return True
+            elif _existe(destino, base):
+                return True
+    return False
 
 
 def minimo_comando(cmd):
@@ -156,7 +197,7 @@ def minimo_comando(cmd):
             return "toca contraseñas o claves"
         if PROPIO.search(c):
             return "cambia los permisos de Jarvis"
-    if any(_existe(m[1]) for m in REDIRIGE.finditer(cmd)):
+    if any(_existe(m[1]) for m in REDIRIGE.finditer(cmd)) or _pisa(cmd):
         return "sobrescribe un archivo"
     return None
 
