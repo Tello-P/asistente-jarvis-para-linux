@@ -298,9 +298,24 @@ REPETIDO = re.compile(r"\b(\w+)(?:\W+\1\b){5,}", re.I)      # «9, 9, 9, 9, 9, 9
 
 
 # Firefox, tal como lo escriben los transcriptores.
-FIREFOX = re.compile(r"\b(?:fire|fair|fay|fake|face|fei|fai)[ -]?(?:fox|folks|box)\w*|\btypho[xp]s?\b", re.I)
-# «Yarvis», «Harvis», «Jervis»…: nada de eso es una palabra española. Con el nombre bien escrito se entiende «Jarvis, para».
-JARVIS = re.compile(r"\b(?:[jyhg][ae]r[vb]i[szx]|ch[ae]r[vb]i[sz]|d?y[ae]r[vb]i[sz])\b", re.I)
+FIREFOX = re.compile(r"\b(?:fire|fair|fay|fake|face|fei|fai|five|faith)[ -]?(?:fox|folks|box|focs|works)\w*|\btypho[xp]s?\b", re.I)
+SPOTIFY = re.compile(r"\b(?:e?s ?)?po(?:r[ -]?)?t[ií]f[iíy]\b", re.I)
+# «Yarvis», «Harvis», «Carvis»…: nada de eso es una palabra española.
+JARVIS = re.compile(r"\b(?:[jyhg][ae]r[vb](?:i(?:e?s|z|x|st)|ys)|ch[ae]r[vb]i[sz]|dy[ae]r[vb]i[sz]|car[vb]i(?:s|x|st)|arvis|hardis)\b", re.I)
+# Estas sí lo son: solo cuentan al principio de la frase, llamándolo o dándole una orden.
+LLAMADO = re.compile(r"^(\W*(?:(?:oye|hey|ey|ei)\W+)?)(?:harr?is|harvest|harvey|harvista?|caris|cariz|candis|candice)(?=\s*[,!]|\W+(?:para|p[aá]rate|espera|c[aá]llate|calla|cancela|det[eé]n\w*"
+                     r"|sigue|ap[aá]gate|abre|cierra|sube|baja|pon|quita|ve|busca|dime|haz|av[ií]same|recu[eé]rda\w*|qu[eé])\b)", re.I)
+# Parakeet no deja fijar el idioma y las órdenes cortas le suenan a veces a ruso: «Харвис, пара». Suena igual: basta con cambiar las letras.
+CIRILICO = dict(zip("абвгдежзийклмнопрстуфхцчшщъыьэюяё", ["a", "b", "v", "g", "d", "e", "y", "s", "i", "i", "c", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "j",
+                                                       "s", "ch", "s", "s", "", "i", "", "e", "yu", "ya", "yo"], strict=True))
+
+
+def al_oido(t):
+    """El ruso, escrito como suena en español."""
+    t = re.sub(r"к(?=[еиэы])", "qu", re.sub(r"К(?=[еиэы])", "Qu", t))
+    return re.sub(r"[а-яё]", lambda m: CIRILICO[m[0].lower()].capitalize() if m[0].isupper() else CIRILICO[m[0]], t, flags=re.I)
+
+
 # Parakeet no deja fijar el idioma: una orden corta a veces le suena a inglés.
 INGLES = re.compile(r"\b(the|that|that's|this|it's|i|i'm|i've|you|my|for|with|and|been|well|what|see|bye|yeah|guys|having|have|they|us|so|to|of|is)\b", re.I)
 
@@ -317,16 +332,20 @@ class Dicho(str):
 
 def nombres(t):
     """Arregla los nombres que los transcriptores no conocen."""
-    return JARVIS.sub("Jarvis", FIREFOX.sub("Firefox", t))
+    t = SPOTIFY.sub("Spotify", FIREFOX.sub("Firefox", t))
+    return JARVIS.sub("Jarvis", re.sub(r"\b(abre|pon|cierra)s(?= (?:Spotify|Firefox)\b)", r"\1", t, flags=re.I))
 
 
 def elige(a, b):
     """Junta lo que han entendido Parakeet (a) y Canary (b)."""
-    a, b = (re.sub(r"([¿¡])\s+", r"\1", nombres(t)).strip() for t in (a, b))
+    ruso = re.search(r"[а-яё]", a, re.I)
+    a, b = (LLAMADO.sub(r"\1Jarvis", re.sub(r"([¿¡])\s+", r"\1", nombres(al_oido(t)))).strip() for t in (a, b))
     if not a or REPETIDO.search(a):     # Parakeet calla con el ruido; Canary se inventa cosas
         return Dicho("")
     if b and not REPETIDO.search(b) and INGLES.search(a) and not INGLES.search(b):
         a, b = b, ""
+    elif ruso and re.search(r"\w{2}", b) and not REPETIDO.search(b):
+        a, b = b, a                     # Canary sí escribe en español
     iguales = re.findall(r"\w+", a.lower()) == re.findall(r"\w+", b.lower())
     return Dicho(a, "" if iguales or REPETIDO.search(b) else b)
 
@@ -358,6 +377,9 @@ def carga_onnx(nombre):
     return onnx_asr.load_model(nombre, str(DATOS / nombre.split("-")[1]), quantization="int8", sess_options=o, providers=["CPUExecutionProvider"])
 
 
+PARA = re.compile(r"\W*(?:(?:oye|hey|ey)\W+)?(?:jarvis\W+)?(?:(?:para|p[aá]rate|espera|cancela|c[aá]llate|calla|stop|basta)\b\W*)+", re.I)
+
+
 class Parakeet:
     """Rápido y preciso. Con `canary`, un segundo modelo da su versión y se corrigen entre sí."""
     def __init__(self, cfg):
@@ -373,7 +395,10 @@ class Parakeet:
         t = RUIDO.sub("", self.m.recognize(audio, sample_rate=HZ).strip())
         if not re.search(r"\w{2}", t):
             return Dicho("")
-        return elige(t, self.canary.recognize(audio, sample_rate=HZ, language="es", target_language="es") if self.canary else "")
+        solo = elige(t, "")
+        if not self.canary or PARA.fullmatch(solo):        # a un «para» no se le pide una segunda opinión: se obedece
+            return solo
+        return elige(t, self.canary.recognize(audio, sample_rate=HZ, language="es", target_language="es"))
 
 
 def externo(cfg, audio):
