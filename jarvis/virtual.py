@@ -1,6 +1,7 @@
 """Pantalla virtual: un X11 invisible (Xvfb) con su propio i3 donde Jarvis abre y maneja
 programas sin que se vean ni toquen el ratón, el teclado o el foco del usuario."""
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -79,8 +80,22 @@ class Virtual:
                 if sock.exists():
                     break
                 time.sleep(0.05)
+            self._teclado(env)
             self.env = env
             return dict(env)
+
+    @staticmethod
+    def _teclado(env):
+        """El mismo teclado que el usuario, o el español: el que trae Xvfb es el americano y ahí «ñ» y las tildes van con apaños."""
+        if not shutil.which("setxkbmap"):
+            return
+        try:
+            r = subprocess.run(["setxkbmap", "-query"], capture_output=True, text=True, timeout=5).stdout if os.environ.get("DISPLAY") else ""
+            v = dict(re.findall(r"^(layout|variant):\s*(\S+)", r, re.M))
+            cual = ["-layout", v["layout"], *(["-variant", v["variant"]] if "variant" in v else [])] if v.get("layout", "us") != "us" else ["es"]
+            subprocess.run(["setxkbmap", *cual], env=env, capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     def _cierra(self):
         for p in reversed(self.procs):

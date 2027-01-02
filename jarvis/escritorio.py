@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import re
 import select
 import subprocess
 import sys
@@ -66,6 +67,15 @@ class Overlay:
     def log(self, tipo, texto):
         print(f"[{tipo}] {sin_animo(texto)}", file=sys.stderr, flush=True)
         self("log", tipo=tipo, texto=texto)
+
+
+# xdotool escribe en minúscula las mayúsculas que no tienen tecla propia («Á» sale «á», y «Ñ» si el teclado no es español).
+MAYUSCULA_RARA = re.compile(r"[À-ÖØ-Þ]+")
+
+
+def trozos_de_teclado(texto):
+    """El texto en trozos de hasta 25 letras, con las mayúsculas acentuadas aparte."""
+    return re.findall(r"[À-ÖØ-Þ]{1,25}|[^À-ÖØ-Þ]{1,25}", texto)
 
 
 def bandas(gris, n):
@@ -323,9 +333,12 @@ class Escritorio:
             self._boton({"arriba": 4, "abajo": 5, "izquierda": 6, "derecha": 7}[direccion])
 
     def escribir(self, texto):
-        for i in range(0, len(texto), 25):      # por trozos, para poder parar
+        for t in trozos_de_teclado(texto):      # por trozos, para poder parar
             self._sigue()
-            self._xdotool("type", "--clearmodifiers", "--delay", "14", "--", texto[i:i + 25])
+            if MAYUSCULA_RARA.fullmatch(t):
+                self._xdotool("key", "--clearmodifiers", "--delay", "14", "--", *(f"shift+U{ord(c):04X}" for c in t))
+            else:
+                self._xdotool("type", "--clearmodifiers", "--delay", "14", "--", t)
 
     def tecla(self, combo):
         self._sigue()
