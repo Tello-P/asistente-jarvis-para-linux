@@ -23,3 +23,48 @@ Rama `claude/focused-carson-whb6h3`. Cada línea: `[Commit] Qué se hizo | Impac
 - [`perf: la memoria se precalienta al despertar a Jarvis`] La primera orden tras un rato esperaba hasta 4 s a que Ollama cargara el modelo de significados | La primera respuesta llega antes | En segundo plano; no hace nada si se usó hace menos de 5 minutos o no hay recuerdos. No medido con Ollama real
 - [`fix: una aplicación colgada no desactiva la lectura de controles de las demás`] El descanso de 60 s del lector solo se aplica si el lector se cierra dos veces seguidas, no si un programa tarda | Más precisión en pantalla | Detectado al revisar los cambios de este mismo sprint
 - [`fix: la contraseña de sudo se pide siempre en la pantalla del usuario`] Desde un encargo en segundo plano la ventana salía en la pantalla virtual, donde nadie la ve, y el encargo esperaba en vano | sudo funciona también en segundo plano | El comando sigue sin ver la contraseña
+
+## Cierre
+
+**Estado:** compila, arranca y pasa los tests (498; otros 9 de navegador y pantalla pasan aparte, donde hay Chromium, Xvfb, i3 y GTK). Nada se ha tocado en `main`.
+
+### Mejoras, por lo que más se nota
+
+| | Antes | Ahora |
+|---|---|---|
+| Órdenes cortas entendidas (85 frases, 5 voces sintéticas, modelos reales) | 42 | 57 |
+| Frases corrientes resueltas sin modelo (71 probadas) | 46 | 65 |
+| OCR de una pantalla 1920x1080 | 4,26 s | 1,70 s |
+| Clic en una web que consulta sin parar | 2,96 s | 0,53 s |
+| Buscar una aplicación (250 instaladas) | 28 ms | 0,8 ms |
+| Memoria con un comando de 600 MB de salida | 2,3 GB | 27 MB |
+| Detector de voz con el micro en silencio | 3,4 % de un núcleo | ~0 % |
+| Despertares por segundo del panel oculto | 62 | 1 |
+
+Fallos graves corregidos: `jarvis di voz` dejaba a Jarvis sin atender nada; «si quieres» contaba como permiso; «avísame en 1,5 horas» ponía 15; aprender la voz podía dejarle sin obedecer a nadie; un encargo de fondo podía abrir ventanas delante del usuario y pedir la contraseña donde nadie la ve; «ÁÉÍÓÚ» se tecleaba en minúscula.
+
+### Qué revisar
+
+1. **Permisos.** En modo `minimo` ahora pregunta también al sobrescribir con `cp`, `mv`, `tee` o `&>`, y al tocar `~/.config/jarvis`. Un «sí, espera» o «si puedes…» ya no autoriza.
+2. **«Cierra X»** cierra ese programa sin preguntar si solo tiene una ventana (como ya hacía «cierra la ventana»).
+3. **`config.toml`:** un valor del tipo equivocado se avisa en el registro y se usa el de fábrica, en vez de fallar más tarde.
+4. **Web:** ha cambiado cómo se decide que una página está lista (`Navegador._quieta`). Probado con páginas locales, no con webs reales.
+5. **Para estrenarlo:** `./instalar.sh` copia la versión nueva. No hay dependencias nuevas; `playerctl` es opcional.
+
+### Sin comprobar
+
+No había micro, altavoces, Claude, Gemini ni Ollama: la voz del usuario, Pocket TTS, el ahorro de latencia en la nube y el precalentado de la memoria están probados solo con dobles.
+
+### Probado y descartado
+
+- Parakeet y Canary a la vez: más lento en 4 núcleos (534 frente a 434 ms). Con 8 o más podría compensar.
+- Acelerar la búsqueda en memoria: 9 ms con 20 000 turnos; no hace falta.
+
+### Siguiente sprint
+
+- Grabar 50 órdenes con la voz del usuario y medir el reconocimiento con ellas (falta sobre todo «sigue», «apágate» y «Firefox»).
+- Tope del 100 % al subir el volumen poco a poco: hoy puede pasarse.
+- Pasar los tests de pantalla y navegador también en GitHub Actions.
+- Avisos mensuales y anuales (cumpleaños).
+- Copia de seguridad periódica de `memoria.db`.
+- `nucleo.py` ya pasa de 1400 líneas: separar la escucha y los turnos del control por socket.
