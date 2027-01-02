@@ -102,7 +102,7 @@ class Escritorio:
                     if antes is not None:
                         os.environ["XAUTHORITY"] = antes
         self.raiz = self.d.screen().root
-        self.acc = None
+        self.acc, self.sin_acc = None, 0.0      # lector de controles, y hasta cuándo no se intenta porque no arranca
 
     # ---- ventanas ----
     def _prop(self, w, nombre):
@@ -216,6 +216,8 @@ class Escritorio:
         return sorted(out, key=lambda e: (e["rect"][1] // 12, e["rect"][0]))
 
     def _accesible(self, v):
+        if time.time() < self.sin_acc:
+            return []
         for _ in range(2):
             try:
                 if not self.acc or self.acc.poll() is not None:
@@ -224,11 +226,12 @@ class Escritorio:
                 self.acc.stdin.write(json.dumps({"pid": v["pid"], "titulo": v["titulo"]}).encode() + b"\n")
                 self.acc.stdin.flush()
                 if select.select([self.acc.stdout], [], [], 6)[0]:
-                    return json.loads(self.acc.stdout.readline() or b"[]")
+                    return json.loads(self.acc.stdout.readline())       # vacío = se ha cerrado: se intenta una vez más
                 self.acc.kill()
             except (OSError, ValueError):
                 pass
             self.acc = None
+        self.sin_acc = time.time() + 60         # no hay manera (falta at-spi2-core…): mientras, OCR sin perder el tiempo
         return []
 
     def elementos(self):

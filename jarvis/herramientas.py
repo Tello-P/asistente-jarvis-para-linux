@@ -125,6 +125,7 @@ VISUALES = {"pasos", "clic", "clic_en", "arrastrar", "escribir", "tecla", "scrol
 
 # Comandos que abren o mueven ventanas: desde el segundo plano, solo en la pantalla virtual.
 TOCA_VENTANAS = re.compile(r"\b(xdotool|ydotool|xte|wmctrl|xdg-open|gtk-launch|gio (open|launch)|i3-msg|i3)\b")
+SIN_PANTALLA = re.compile(r"(open|connect to|the) display|no display|DISPLAY (environment )?variable|could not connect to display|platform plugin|Gtk couldn't be initialized", re.I)
 SOLO_ESPERA = re.compile(r"\s*sleep\s+(\d+(?:\.\d+)?)([sm]?)\s*;?\s*$")
 MINIMO = 10             # bloques de 8x8 que tienen que cambiar para que cuente
 
@@ -684,7 +685,10 @@ class Herramientas:
         if not self._permiso(self._riesgo("comando", cmd), cmd):
             return self.NO
         self.ov.log("hace", f"$ {cmd[:300]}")
-        env = {**(self.env or os.environ), "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat", "JARVIS_PYTHON": sys.executable}
+        base = self.env or os.environ
+        if self.papel == "fondo" and not self.env:          # sin pantalla: un programa con ventana no puede salirle al usuario
+            base = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        env = {**base, "PATH": f"{BIN}:{os.environ.get('PATH', '/usr/bin')}", "PAGER": "cat", "JARVIS_PYTHON": sys.executable}
         self.proc = p = subprocess.Popen(["bash", "-c", cmd], cwd=Path.home(), env=env, start_new_session=True,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         sal, aparte = Salida(p.stdout), False
@@ -708,6 +712,8 @@ class Herramientas:
         finally:
             self.proc = None
         t = sal.texto().strip()
+        if "DISPLAY" not in env and SIN_PANTALLA.search(t):
+            t += "\n(Aquí no hay pantalla: abre el programa con «abrir», o usa antes ver_pantalla para tener la tuya)"
         if aparte:
             t = f"{t}\n(sigue en marcha en segundo plano)".strip()
         if len(t) > 4000:

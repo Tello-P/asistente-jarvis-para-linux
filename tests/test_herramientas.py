@@ -81,3 +81,29 @@ def test_cuando():
     for t in ("+", "10m", "+10x", "mañana"):
         with pytest.raises(ValueError):
             M.cuando_es(t)
+
+
+def test_desde_el_segundo_plano_ningun_programa_sale_en_la_pantalla_del_usuario(h, monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    mira = "echo [$DISPLAY$WAYLAND_DISPLAY]"
+    assert h._comando(mira) == "[:0wayland-0]"
+    h.papel = "fondo"
+    assert h._comando(mira) == "[]"
+    assert "usa antes ver_pantalla" in h._comando("echo 'xeyes: Error: Can'\\''t open display:'; exit 1")
+    h.env = {"DISPLAY": ":90", "PATH": "/usr/bin"}          # ya tiene la suya
+    assert h._comando(mira) == "[:90]"
+
+
+def test_si_el_lector_de_controles_no_arranca_no_insiste(tmp_path, monkeypatch):
+    from jarvis import escritorio as E
+    marca = tmp_path / "veces"
+    falso = tmp_path / "python"
+    falso.write_text(f"#!/bin/sh\necho x >> {marca}\nexit 1\n")
+    falso.chmod(0o755)
+    monkeypatch.setattr(E, "PY_SISTEMA", str(falso))
+    e = E.Escritorio.__new__(E.Escritorio)
+    e.acc, e.env, e.sin_acc = None, None, 0.0
+    v = {"pid": 1, "titulo": "x"}
+    assert e._accesible(v) == [] and e._accesible(v) == [] and e._accesible(v) == []
+    assert marca.read_text().count("x") == 2
