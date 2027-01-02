@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from . import papelera
-from .avisos import CUANTO, dura, segundos
+from .avisos import CUANTO, NUMERO, dura, numero, segundos
 from .politica import normaliza
 
 NUM = {w: i for i, w in enumerate("cero uno dos tres cuatro cinco seis siete ocho nueve diez".split())}
@@ -23,6 +23,12 @@ def va_de(que, tarea):
     """¿Habla de ese encargo? Basta con que coincida el principio de una palabra: «descarga», «descargar»."""
     de = normaliza(f"{tarea.titulo} {tarea.orden}")
     return any(re.search(rf"\b{re.escape(p[:6])}", de) for p in que.split() if len(p) > 3)
+
+
+def tal_cual(original, trozo):
+    """El trozo ya normalizado, con las tildes y mayúsculas que tenía en la frase."""
+    i = normaliza(original).rfind(trozo)
+    return original[i:i + len(trozo)] if i >= 0 else trozo
 
 
 def i3(orden):
@@ -55,7 +61,7 @@ def intenta(texto, h):
         t = re.sub(r"^\W*(oye |hey )?(jarvis\W+)?", "", normaliza(texto))
         return bool(ACCION.match(t))
     original = texto.strip().strip("¿?¡!. ")
-    t = re.sub(r"[¿?¡!.,]", "", normaliza(original)).strip()
+    t = re.sub(r"[¿?¡!]|(?<!\d)[.,]|[.,](?!\d)", "", normaliza(original)).strip()      # «1,5 horas» conserva la coma
     t = re.sub(r"^((oye|hey|vale|venga|bueno|pues|a ver|vamos a ver|[jyh]ar[vb]i[sz]|harvies|harris|cand[iy]s|candies|candice) )+", "", t)
     t = re.sub(r" (por favor|porfa)$|^(por favor|porfa) ", "", t)
 
@@ -123,18 +129,16 @@ def intenta(texto, h):
         return "Bloqueado."
     if re.fullmatch(r"deshaz( lo ultimo| eso| lo que has hecho)?|recupera lo (ultimo|que has borrado)( que has borrado)?", t):
         return papelera.deshaz() or "No tengo nada que deshacer."
-    if m := re.fullmatch(rf"(?:pon|ponme|crea|inicia)(?:me)? (?:un temporizador|una cuenta atras|una alarma)(?: de| en| dentro de| para dentro de)? (?:{CUANTO})", t) \
-            or re.fullmatch(rf"(?:avisame|avisa)(?: en| dentro de) (?:{CUANTO})", t):
-        if s := segundos(m.groups()):
-            h.n.avisos.pon(s)
+    if m := re.fullmatch(rf"(?:(?:pon|ponme|crea|inicia)(?:me)? )?(?:un |una )?(?:temporizador|cuenta atras|alarma)(?: de| en| para| dentro de| para dentro de)? {CUANTO}(?: para (?:que )?(.+))?", t) \
+            or re.fullmatch(rf"(?:avisame|avisa)(?: en| dentro de) {CUANTO}()", t):
+        if s := segundos(m[1]):
+            h.n.avisos.pon(s, tal_cual(original, m[2]) if m[2] else "")
             return f"Le aviso en {dura(s)}."
-    if m := re.fullmatch(rf"(?:avisame|recuerdame)(?: en| dentro de) (?:{CUANTO})(?: de)?(?: que)? (.+)", t):
-        if s := segundos(m.groups()[:4]):
-            h.n.avisos.pon(s, original[normaliza(original).rfind(m[5]):] if m[5] in normaliza(original) else m[5])
-            return f"Se lo recuerdo en {dura(s)}."
-    if m := re.fullmatch(rf"(?:avisame|recuerdame)(?: de)?(?: que)? (.+?)(?: en| dentro de) (?:{CUANTO})", t):
-        if s := segundos(m.groups()[1:5]):
-            h.n.avisos.pon(s, m[1])
+    if m := re.fullmatch(rf"(?:avisame|recuerdame)(?: en| dentro de) {CUANTO}(?: de)?(?: que)? (?!y )(.+)", t) \
+            or re.fullmatch(rf"(?:avisame|recuerdame)(?: de)?(?: que)? (?P<que>.+?)(?: en| dentro de) {CUANTO}", t):
+        que, cuanto = (m["que"], m[2]) if "que" in m.re.groupindex else (m[2], m[1])
+        if s := segundos(cuanto):
+            h.n.avisos.pon(s, tal_cual(original, que))
             return f"Se lo recuerdo en {dura(s)}."
     if m := re.fullmatch(r"(?:quita|cancela|para|borra) (?:el|los|la|las) (temporizador(?:es)?|alarmas?|avisos?|recordatorios?)", t):
         if m[1].startswith(("temp", "alarm")):
@@ -144,7 +148,10 @@ def intenta(texto, h):
         return "Quitado." if h.n.avisos.quita(todos=True) else "No hay ninguno puesto."
     if re.fullmatch(r"(cuanto|que) (le )?(queda|falta|tiempo queda)( al| para el| del)? (temporizador|aviso)", t):
         l = [a for a in h.n.avisos.lista() if a[1] and ("aviso" in t or not a[2])]
-        return f"Quedan {dura(max(1, l[0][1] - time.time()))}." if l else "No hay ninguno puesto."
+        if not l:
+            return "No hay ninguno puesto."
+        d = dura(max(1, l[0][1] - time.time()))
+        return f"Queda{'' if d.startswith('1 ') else 'n'} {d}."
     if re.fullmatch(r"(aprende|memoriza|registra) mi voz|solo hazme caso a mi", t):
         return h.n.aprende_voz()
     if re.fullmatch(r"olvida mi voz|haz caso a (todos|todo el mundo)", t):
@@ -154,19 +161,23 @@ def intenta(texto, h):
         return "Olvidado; lo pensaré de nuevo." if h.n.recetas.olvida(m[1]) else "No tenía ninguna receta para eso."
     if re.fullmatch(r"(pon(la|lo)?|quita)( en| la)? pantalla completa", t):
         return h.n.enseguida(original, "Pantalla completa", i3("fullscreen toggle"), "Hecho.")
-    if m := re.fullmatch(r"(sube|baja)(?:me)?(?: el)? volumen(?: (?:un |al |a )?(\d+)(?: ?%| por ciento)?)?", t):
-        n = min(int(m[2] or 10), 100)
-        absoluto = bool(re.search(r" (al|a) \d", t))
+    if m := re.fullmatch(rf"(sube|baja)(?:me)?(?: (un poco|mucho))?(?: el)? volumen(?: (un poco|mucho)| (?:(un |al |a )?({NUMERO})(?: ?%| por ciento)?))?", t):
+        n = min(round(numero(m[5])), 100) if m[5] else {"un poco": 5, "mucho": 25}.get(m[2] or m[3], 10)
+        absoluto = m[4] in ("al ", "a ")
         _volumen(f"{n}%" if absoluto else f"{'+' if m[1] == 'sube' else '-'}{n}%")
         return f"Volumen al {n} %." if absoluto else "Volumen " + ("subido." if m[1] == "sube" else "bajado.")
-    if m := re.fullmatch(r"(?:pon|ajusta)(?: el)? volumen al? (\d+)(?: ?%| por ciento)?", t):
-        _volumen(f"{min(int(m[1]), 100)}%")
-        return f"Volumen al {min(int(m[1]), 100)} %."
+    if m := re.fullmatch(rf"(?:pon|ajusta|sube|baja)(?:me)?(?: el)? volumen (?:al? ({NUMERO})(?: ?%| por ciento)?|(al maximo|a tope|a la mitad))", t):
+        n = {"al maximo": 100, "a tope": 100, "a la mitad": 50}.get(m[2]) or min(round(numero(m[1])), 100)
+        _volumen(f"{n}%")
+        return f"Volumen al {n} %."
+    if re.fullmatch(r"(activa|pon|devuelve|vuelve a poner|recupera) el sonido|quita el silencio", t):
+        subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], timeout=5)
+        return "Con sonido."
     if re.fullmatch(r"silencio|silencia(te)?|quita el sonido", t):
         subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"], timeout=5)
         return "Silenciado."
     if re.fullmatch(r"(dime )?(que horas? (es|son)|la hora)", t):
-        return time.strftime("Son las %-H:%M, señor.")
+        return time.strftime(f"{'Es la' if time.localtime().tm_hour == 1 else 'Son las'} %-H:%M, señor.")
     if re.fullmatch(r"(dime )?(que (dia|fecha) es( hoy)?|que dia es hoy|la fecha)", t):
         l = time.localtime()
         return f"{DIAS[l.tm_wday].capitalize()}, {l.tm_mday} de {MESES[l.tm_mon - 1]} de {l.tm_year}."

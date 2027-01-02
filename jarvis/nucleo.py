@@ -156,7 +156,7 @@ class Aviso:
             return f"Disculpe, señor. Me pidió que le recordara esto: {t}."
         l, h = time.localtime(self.cuando), time.localtime()
         dia = "" if l[:3] == h[:3] else time.strftime(" del %-d/%-m", l)
-        return f"Señor, tenía un aviso para las {time.strftime('%-H:%M', l)}{dia} y no pude dárselo a tiempo: {t}."
+        return f"Señor, tenía un aviso para la{'s' * (l.tm_hour != 1)} {time.strftime('%-H:%M', l)}{dia} y no pude dárselo a tiempo: {t}."
 
 
 class Nucleo:

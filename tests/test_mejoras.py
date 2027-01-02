@@ -110,10 +110,10 @@ def test_avisos(n):
     assert i("Ponme un temporizador de 10 minutos") == "Le aviso en 10 minutos."
     assert i("Recuérdame en una hora y media que saque la basura") == "Se lo recuerdo en 1 hora y 30 minutos."
     assert i("Recuérdame llamar a Marta en 5 minutos") == "Se lo recuerdo en 5 minutos."
-    assert {t for _, _, t in n.avisos.lista()} == {"", "saque la basura", "llamar a marta"}
+    assert {t for _, _, t in n.avisos.lista()} == {"", "saque la basura", "llamar a Marta"}
     assert "10 minutos" in i("¿Cuánto queda para el temporizador?") and "5 minutos" in i("¿Cuánto queda para el aviso?")
     assert i("cancela los temporizadores") == "Quitado."
-    assert {t for _, _, t in n.avisos.lista()} == {"saque la basura", "llamar a marta"}      # los recordatorios siguen
+    assert {t for _, _, t in n.avisos.lista()} == {"saque la basura", "llamar a Marta"}      # los recordatorios siguen
     assert i("quita los recordatorios") is None                 # hay varios: lo decide el modelo
     assert n.avisos.quita(todos=True) == 2
     dicho = []

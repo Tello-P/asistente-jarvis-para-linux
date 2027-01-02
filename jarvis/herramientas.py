@@ -798,7 +798,6 @@ class Herramientas:
         return self._web(self.n.nav.escribir(p, id, texto, intro))
 
     def _web_rellenar(self, campos, pulsar=None):
-        p = self._pestana()
         for c in campos:
             r = self._web_escribir(c["id"], c["texto"])
             if r != "Escrito":

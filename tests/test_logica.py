@@ -109,7 +109,7 @@ def test_rapidas(monkeypatch):
         h.usos.clear()
         assert r(t) == "Abro Firefox." and h.usos == [("abrir", {"nombre": "firefox"})], t
     assert r("Ve al escritorio tres") == "Escritorio 3." and h.usos[-1][1] == {"orden": "workspace number 3"}
-    assert r("¿Qué hora es?").startswith("Son las")
+    assert r("¿Qué hora es?").startswith(("Son las", "Es la"))
     r("Sube el volumen un 20%"), r("baja el volumen"), r("pon el volumen al 30 por ciento"), r("sube el volumen al 80")
     assert vol == ["+20%", "-10%", "30%", "80%"]
     r("Recuerda que mi cumpleaños es el 3 de Mayo")

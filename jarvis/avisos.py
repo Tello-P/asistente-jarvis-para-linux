@@ -2,29 +2,51 @@
 import re
 import time
 
-NUM = {w: i for i, w in enumerate("cero un dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince".split())}
-NUM.update(uno=1, una=1, veinte=20, veinticinco=25, treinta=30, cuarenta=40, cincuenta=50, media=0.5, medio=0.5)
+_UNIDADES = ("cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve "
+             "veinte veintiuno veintidos veintitres veinticuatro veinticinco veintiseis veintisiete veintiocho veintinueve").split()
+NUM = {w: i for i, w in enumerate(_UNIDADES)}
+NUM.update(un=1, una=1, veintiun=21, veintiuna=21)
+_DECENAS = {w: 10 * i for i, w in enumerate("treinta cuarenta cincuenta sesenta setenta ochenta noventa".split(), 3)}
+_SUELTO = "|".join(sorted(NUM, key=len, reverse=True))
+# Un número en cifras o en palabras, hasta cien. Sin grupos, para poder meterlo en otras expresiones.
+NUMERO = rf"(?:\d+(?:[.,]\d+)?|(?:{'|'.join(_DECENAS)})(?: y (?:una?|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve))?|cien|(?:{_SUELTO}))(?!\w)"
 UNIDAD = {"segundo": 1, "minuto": 60, "hora": 3600}
-CUANTO = r"(\w+|\d+[.,]\d+) (segundo|minuto|hora)s?( y medi[ao]| y cuarto)?|(media hora)"
+_MEDIDA = rf"(?:{NUMERO} (?:segundo|minuto|hora)s?|media hora|(?:un )?cuarto de hora|tres cuartos de hora)(?!\w)"
+# «una hora y veinte»: el número suelto son minutos, si detrás no viene el nombre de otra cosa.
+_RESTO = rf"(?: y)? {_MEDIDA}| y (?:media|medio|cuarto)(?!\w)(?! hora)| y {NUMERO}(?=$| (?:de|que) | \w+r(?:me|le|lo|la|los|las)?(?: |$))"
+CUANTO = rf"({_MEDIDA}(?:{_RESTO})*)"
 
 
-def segundos(m):
-    """Segundos de una coincidencia de CUANTO, dada como (n, unidad, resto, media)."""
-    n, u, resto, media = m
-    if media:
-        return 1800
-    n = n.replace(",", ".")
-    v = NUM.get(n, float(n) if re.fullmatch(r"\d+(\.\d+)?", n) else None)
-    if v is None:
-        return None
-    return (v + (0.5 if resto and "medi" in resto else 0.25 if resto else 0)) * UNIDAD[u]
+def numero(t):
+    """Valor de un NUMERO ya sin tildes ni mayúsculas, o None."""
+    if re.fullmatch(r"\d+(?:[.,]\d+)?", t):
+        return float(t.replace(",", "."))
+    decena, _, resto = t.partition(" y ")
+    if decena in _DECENAS:
+        return _DECENAS[decena] + NUM.get(resto, 0)
+    return 100 if t == "cien" else NUM.get(t)
+
+
+def segundos(t):
+    """Segundos de una coincidencia de CUANTO: «una hora y veinte minutos»."""
+    total, u = 0, "minuto"
+    t = re.sub(r"\b(?:un )?cuarto de hora\b", "15 minutos", re.sub(r"\btres cuartos de hora\b", "45 minutos", t))
+    for m in re.finditer(rf"media hora|(?:y )?(medi[ao]|cuarto)\b|({NUMERO})(?: (segundo|minuto|hora)s?\b)?", t):
+        if m[0] == "media hora":
+            total += 1800
+        elif m[1]:
+            total += (0.25 if m[1] == "cuarto" else 0.5) * UNIDAD[u]
+        else:
+            u = m[3] or "minuto"
+            total += numero(m[2]) * UNIDAD[u]
+    return total
 
 
 def dura(s):
-    h, m = int(s // 3600), round(s % 3600 / 60)
-    if s < 60:
-        return f"{int(s)} segundo{'s' * (int(s) != 1)}"
-    return " y ".join(filter(None, (h and f"{h} hora{'s' * (h != 1)}", m and f"{m} minuto{'s' * (m != 1)}")))
+    """Una duración para decirla en voz alta. Los segundos solo cuentan por debajo de diez minutos."""
+    s = round(s) if s < 600 else round(s / 60) * 60
+    partes = [(s // 3600, "hora"), (s % 3600 // 60, "minuto"), (s % 60, "segundo")]
+    return " y ".join(f"{n} {que}{'s' * (n != 1)}" for n, que in partes if n) or "0 segundos"
 
 
 class Avisos:
