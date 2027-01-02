@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -766,14 +767,15 @@ class Herramientas:
         return "\n".join(f"- {f[0]} [{time.strftime('%d/%m/%Y', time.localtime(f[4]))}, {f[2] or 'recuerdo'}] {f[3][:300]}" for f in r) or "Nada"
 
     # ---- órdenes rápidas ----
-    def busca_ventana(self, nombre):
-        """Identificador de la primera ventana que se llame así, o None."""
+    def busca_ventana(self, nombre, unica=False):
+        """Identificador de la primera ventana que se llame así, o None. Con `unica`, solo por el programa (el título
+        puede ser una pestaña de otro) y si no hay más de una."""
         n, vistas = politica.normaliza(nombre), []
 
         def baja(x):
             if x.get("window") and x.get("window_type") != "dock":
                 p = x.get("window_properties", {})
-                if re.search(rf"\b{re.escape(n)}\b", politica.normaliza(f"{p.get('class', '')} {p.get('instance', '')} {x.get('name') or ''}")):
+                if re.search(rf"\b{re.escape(n)}\b", politica.normaliza(f"{p.get('class', '')} {p.get('instance', '')} {'' if unica else x.get('name') or ''}")):
                     vistas.append(x)
             for y in x.get("nodes", []) + x.get("floating_nodes", []):
                 baja(y)
@@ -781,7 +783,11 @@ class Herramientas:
             baja(json.loads(self._i3msg("-t", "get_tree")))
         except ValueError:
             return None
-        return vistas[0]["id"] if vistas else None
+        return vistas[0]["id"] if vistas and not (unica and len(vistas) > 1) else None
+
+    def cierra_ventana(self, id, nombre):
+        self.ov.log("hace", f"Cierro {nombre}")         # orden directa del usuario: no pregunta
+        self._i3msg("--", f"[con_id={id}] kill")
 
     def enfoca(self, id, nombre):
         self._i3msg("--", f"[con_id={id}] focus")
@@ -897,7 +903,22 @@ class Herramientas:
                 return "Error: di qué pongo"
             self.ov.log("hace", f"Busco «{consulta[:80]}» en YouTube Music")
             return "Suena: " + self._web(self.n.nav.musica(consulta), limite=90)
-        return self._web(self.n.nav.mando(accion), limite=20) or "Error: no hay música puesta"
+        return self._web(self.n.nav.mando(accion), limite=20) or self._reproductor(accion) or "Error: no hay música puesta"
+
+    def _reproductor(self, accion):
+        """Si Jarvis no ha puesto música, lo que suene en otro programa (Spotify, VLC, el navegador), si está playerctl."""
+        if not shutil.which("playerctl"):
+            return None
+
+        def manda(*a):
+            return subprocess.run(["playerctl", *a], capture_output=True, text=True, timeout=5)
+        if manda({"pausa": "pause", "sigue": "play", "siguiente": "next", "anterior": "previous", "cierra": "stop"}[accion]).returncode:
+            return None
+        if accion not in ("siguiente", "anterior"):
+            return "hecho"
+        time.sleep(0.5)                 # el título tarda un poco en cambiar
+        t = manda("metadata", "--format", "{{title}}|{{artist}}").stdout.strip()
+        return " de ".join(filter(None, t.split("|"))) or "la siguiente"
 
     # ---- tareas ----
     def _encarga(self, tarea, titulo, sitio):
