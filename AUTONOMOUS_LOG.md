@@ -26,14 +26,14 @@ Rama `claude/focused-carson-whb6h3`. Cada línea: `[Commit] Qué se hizo | Impac
 
 ## Cierre
 
-**Estado:** compila, arranca y pasa los tests (498; otros 9 de navegador y pantalla pasan aparte, donde hay Chromium, Xvfb, i3 y GTK). Nada se ha tocado en `main`.
+**Estado:** compila, arranca y pasa los tests (542; otros 9 de navegador y pantalla pasan aparte, donde hay Chromium, Xvfb, i3 y GTK). Nada se ha tocado en `main`.
 
 ### Mejoras, por lo que más se nota
 
 | | Antes | Ahora |
 |---|---|---|
-| Órdenes cortas entendidas (85 frases, 5 voces sintéticas, modelos reales) | 42 | 57 |
-| Frases corrientes resueltas sin modelo (71 probadas) | 46 | 65 |
+| Órdenes cortas entendidas (85 frases, 5 voces sintéticas, modelos reales) | 37 | 57 |
+| Frases corrientes resueltas sin modelo (71 probadas) | 47 | 65 |
 | OCR de una pantalla 1920x1080 | 4,26 s | 1,70 s |
 | Clic en una web que consulta sin parar | 2,96 s | 0,53 s |
 | Buscar una aplicación (250 instaladas) | 28 ms | 0,8 ms |
