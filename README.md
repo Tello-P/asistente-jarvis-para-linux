@@ -35,10 +35,11 @@ No arranca con la sesión. Si lo quieres así, quita la `#` de la línea `exec` 
 | Di | Qué pasa |
 |---|---|
 | «hey Jarvis», «hey Claude» o solo «Jarvis, …» | te escucha |
-| «abre Firefox», «escritorio 3», «sube el volumen», «qué hora es» | al instante, sin modelo |
+| «abre Firefox», «cierra Firefox», «escritorio 3», «sube un poco el volumen», «qué hora es» | al instante, sin modelo |
 | «recuerda que…», «olvida lo de…» | memoria permanente |
 | «ve a Firefox», «mueve la ventana al 3», «abre la última descarga», «haz una captura», «bloquea» | al instante |
-| «avísame en 10 minutos» | temporizador |
+| «avísame en una hora y veinte», «temporizador de 10 minutos para la pasta» | temporizador |
+| «¿qué avisos tengo?», «¿cuánto queda?» | los avisos pendientes |
 | «recuérdame a las seis que…» | te avisa en voz alta; si estaba apagado, al encenderse |
 | «calla» / «sigue» | pausa la voz y la reanuda donde iba |
 | «para», «espera» | suelta el ratón y quita lo que esperaba turno en pantalla. Lo de segundo plano sigue |
@@ -48,7 +49,7 @@ No arranca con la sesión. Si lo quieres así, quita la `#` de la línea `exec` 
 | «deshaz lo último» | recupera lo que Jarvis borró o tira lo que descargó |
 | «aprende mi voz» / «olvida mi voz» | solo te hace caso a ti («para» lo atiende de cualquiera) |
 | «… en segundo plano», «… mientras sigo con esto» | trabaja en su propia pantalla y navegador, sin tocar tu ratón, y avisa al acabar |
-| «pon la canción…», «pausa la música», «siguiente canción» | YouTube Music de fondo |
+| «pon la canción…», «pausa la música», «siguiente canción» | YouTube Music de fondo. Pausar y pasar de canción vale también para Spotify, VLC… si instalas `playerctl` |
 | «¿cómo va?», «¿qué estás haciendo?», «¿cómo va lo de la descarga?» | te cuenta qué hace cada encargado |
 | «para la descarga», «para todo», «enséñame qué haces» | control de los encargos; lo último enseña su pantalla virtual |
 | «usa Opus…», «piénsalo bien» | lo resuelve Opus; Sonnet también se lo pasa si se le resiste |
@@ -154,9 +155,11 @@ Para la segunda, exporta esas dos variables en el lanzador `~/.local/bin/jarvis`
 - **Chrome/Chromium:** ciérralo y pide a Jarvis que lo abra, para que lea sus controles. Si ya estaba abierto usa OCR, menos preciso.
 - **Memoria RAM:** Jarvis ocupa unos 3 GB con los transcriptores cargados. `oido = "parakeet"` gasta 1 GB menos y falla algo más. A los 20 minutos sin uso suelta los transcriptores (`dormir_min`).
 
-`jarvis` sin argumentos lista todas las órdenes de terminal. Registro en vivo: `journalctl --user -u jarvis -f`.
+`jarvis` sin argumentos lista todas las órdenes de terminal. `jarvis estado` dice qué hace, si oye y con qué piensa; `jarvis registro`, lo que va pasando en vivo. Si un valor de `config.toml` no sirve, el registro dice cuál y se usa el de fábrica.
 
 ## Desarrollo
+
+Para los tests hacen falta `pytest` y `pytest-timeout`. Los del navegador y el OCR se saltan si no hay Chromium con pantalla o Tesseract.
 
 ```bash
 PYTHONPATH=. python -m pytest tests          # con pytest-xdist, añade «-n 6»
@@ -166,10 +169,12 @@ PYTHONPATH=. python -m pytest tests          # con pytest-xdist, añade «-n 6»
 |---|---|
 | `nucleo.py` | une todo: escucha, turnos, interrupciones y órdenes |
 | `voz.py` | micro, palabra clave, transcripción y habla |
-| `claude.py`, `nube.py`, `local.py` | los tres cerebros |
+| `claude.py`, `nube.py`, `local.py` | los tres cerebros (`red.py`: la conexión con las API) |
 | `rapidas.py`, `recetas.py` | órdenes sin modelo |
 | `tareas.py` | los encargos: turnos, parar, corregir y retomar |
 | `virtual.py`, `navegador.py` | segundo plano |
 | `herramientas.py`, `escritorio.py` | lo que sabe hacer en el PC |
 | `politica.py` | qué necesita permiso |
+| `memoria.py`, `avisos.py` | recuerdos, conversación y recordatorios |
+| `habla.py` | cómo se lee un texto en voz alta |
 | `config.py` | valores por defecto y carácter |

@@ -1,4 +1,5 @@
 #!/bin/sh
 # Pide la contraseña en una ventana: ni Jarvis ni Claude la ven.
-export SUDO_ASKPASS="$(dirname "$(readlink -f "$0")")/clave"
+SUDO_ASKPASS="$(dirname "$(readlink -f "$0")")/clave"
+export SUDO_ASKPASS
 exec /usr/bin/sudo -A "$@"
