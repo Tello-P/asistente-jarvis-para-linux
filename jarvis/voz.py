@@ -138,6 +138,7 @@ class CancelaEco:
 class Segmentador:
     """Corta el audio en frases. `mete` devuelve la frase cuando termina."""
     PREVIO = 6                      # trozos anteriores a la voz que se conservan (~0,5 s)
+    MUDO = 20                       # pico (de 32767) por debajo del cual no puede haber voz: Silero deja de oírla en 30
 
     def __init__(self, cfg, vad=silencio_final):
         self.cfg, self.vad = cfg, vad
@@ -156,6 +157,9 @@ class Segmentador:
         self.n += 1
         if self.n % 2:
             return None
+        if self.inicio is None and max(int(np.abs(t.astype(np.int32)).max()) for t in self.trozos[-4:]) < self.MUDO:
+            self.trozos = self.trozos[-25:]
+            return None                 # silencio: se ahorra el detector, que si no corre seis veces por segundo todo el día
         voz, sil = self.vad(np.concatenate(self.trozos[-25:]).astype(np.float32) / 32768)    # 2 s
         if self.inicio is None:
             if voz and sil < 0.3:
@@ -313,7 +317,8 @@ CIRILICO = dict(zip("абвгдежзийклмнопрстуфхцчшщъыь�
 def al_oido(t):
     """El ruso, escrito como suena en español."""
     t = re.sub(r"к(?=[еиэы])", "qu", re.sub(r"К(?=[еиэы])", "Qu", t))
-    return re.sub(r"[а-яё]", lambda m: CIRILICO[m[0].lower()].capitalize() if m[0].isupper() else CIRILICO[m[0]], t, flags=re.I)
+    t = re.sub(r"[а-яё]", lambda m: CIRILICO[m[0].lower()].capitalize() if m[0].isupper() else CIRILICO[m[0]], t, flags=re.I)
+    return re.sub(r"\bcansela\b", "cancela", t, flags=re.I)
 
 
 # Parakeet no deja fijar el idioma: una orden corta a veces le suena a inglés.
