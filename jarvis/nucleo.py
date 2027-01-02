@@ -174,6 +174,7 @@ class Nucleo:
     pantalla = relevo = claude = None
     por_decidir = None              # la frase por la que un encargado está quieto, hasta saber qué quería
     terminada, t_cierre = False, 0.0        # ha cerrado la conversación en plena respuesta, y cuándo
+    mudo = False                    # le han dado a «Callar»: el resto de esta respuesta solo sale en el panel
     en_privado = False              # la orden en curso no puede salir del PC
     respondiendo = False                # la tarea ya está hecha: solo falta decirlo
     por_voz = 0.0                   # cuándo se oyó la orden en curso; 0 = no vino de la voz
@@ -313,6 +314,19 @@ class Nucleo:
             self.voz.calla()
             self.ov("pausado", valor=False)
         self.cierra()
+
+    def enmudece(self):
+        """Botón «Callar»: no dice nada más de esta respuesta, que queda en el panel. Lo que esté haciendo sigue, y el micro también."""
+        if not self.ocupado:
+            return False
+        self.mudo, self.dudando, self.cortado = True, False, False
+        if self.voz:
+            self.voz.calla()
+            self.voz.sigue()            # si estaba en pausa, que no se quede esperando
+        self.ov("pausado", valor=False)
+        if not self.respondiendo:
+            self.ov.estado("pensando", "Sigo con ello, en silencio")
+        return True
 
     def despierta(self):
         if self.ocupado:                # se calla para escuchar; la tarea sigue
@@ -746,7 +760,7 @@ class Nucleo:
     # ---- salida ----
     def habla(self, trozo):
         """Claude escribe su respuesta: se va diciendo sin esperar al final."""
-        if not self.voz or self.cancel.is_set() or self.terminada and not self.locucion:
+        if not self.voz or self.cancel.is_set() or (self.terminada or self.mudo) and not self.locucion:
             return
         if not self.locucion:
             self.asienta(0)
@@ -773,7 +787,7 @@ class Nucleo:
                 return                          # ya está dicho
         if texto:
             self.ov.log("dice", texto)
-            if self.voz and not self.cancel.is_set() and not self.terminada:
+            if self.voz and not self.cancel.is_set() and not self.terminada and not self.mudo:
                 self.ov.estado(*(EN_PAUSA if self.voz.pausada else ("hablando", "Hablando")))
                 self.voz.decir(texto)
 
@@ -1136,7 +1150,7 @@ class Nucleo:
         self.ocupado = True
         self.cancel.clear()
         self.pon_pausa(False)
-        self.falsa = self.respondiendo = self.terminada = False
+        self.falsa = self.respondiendo = self.terminada = self.mudo = False
         self.h.actuado = self.fusion = False
         self.h.lanzadas = []
         self.por_voz = 0.0
@@ -1340,6 +1354,8 @@ class Nucleo:
                 return {"texto": "No estoy diciendo nada"}
             self.pon_pausa(True)
             return {"texto": "En pausa"}
+        if op == "enmudece":        # botón «Callar» del panel
+            return {"texto": "Me callo" if self.enmudece() else "No estoy diciendo nada"}
         if op == "sigue":
             return {"texto": "Sigo" if self.reanuda() else "No estaba en pausa"}
         if op == "silencio":        # sin texto, cambia al contrario

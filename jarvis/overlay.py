@@ -217,7 +217,7 @@ class Panel(Capa):
                 y += 44
             hablando = not self.pregunta and self.estado in ("hablando", "pausa")
             if hablando:
-                for k, (cual, t) in enumerate((("sigue", "Seguir") if self.pausado else ("calla", "Callar"), ("termina", "Cerrar"))):
+                for k, (cual, t) in enumerate((("sigue", "Seguir") if self.pausado else ("enmudece", "Callar"), ("termina", "Cerrar"))):
                     x = ANCHO - MARGEN - 148 + k * 78
                     bot.append((cual, x, y + 8, 70, 26))
                     lay = self.disena("Noto Sans 9", t, 70)
