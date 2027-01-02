@@ -528,6 +528,10 @@ class Clonada:
             yield c.audio_int16_bytes
 
 
+# Emoticonos y otros símbolos que la voz lee como ruido. Fuera: °, €, ™ y las flechas, que se tratan aparte.
+DIBUJOS = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d\u20e3]")
+
+
 class Voz:
     def __init__(self, cfg, altavoz=None, pronuncia=None):
         self.cfg, self.pronuncia = cfg, pronuncia or (lambda t: t)
@@ -550,9 +554,13 @@ class Voz:
 
     def limpia(self, t):
         t = re.sub(r"```.*?```", " ", t, flags=re.S)
-        t = re.sub(r"https?://\S+", "un enlace", t)
-        t = re.sub(r"[*_`#>|]", "", t)
-        return t.strip()
+        t = re.sub(r"!?\[([^\]\n]+)\]\([^)\s]*\)", r"\1", t)                       # [texto](enlace)
+        t = re.sub(r"https?://\S+?(?=[.,;:!?)\]»\"']*(?:\s|$))", "un enlace", t)
+        t = re.sub(r"(?<=[^\s.,;:!?…])[ \t]*\n+(?=\s*(?:[-•*]|\d+[.)])\s|\n)", ".\n", t)     # cada punto de una lista, con su pausa
+        t = re.sub(r"^\s*[-•*]\s+", "", t, flags=re.M)
+        t = re.sub(r"(?<=\w)_(?=\w)", " ", t)                                     # mi_informe.pdf
+        t = re.sub(r"\s*[→⇒➜]\s*", ", ", DIBUJOS.sub("", t))
+        return re.sub(r"[*_`#>|]", "", t).strip(" \n\t,")
 
     def decir(self, texto):
         """Bloquea hasta terminar; `calla` lo corta y `pausa` lo deja esperando a `sigue`.

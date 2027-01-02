@@ -60,3 +60,26 @@ def test_teclas_en_el_resultado_de_un_encargo(tmp_path, monkeypatch):
     v.v = lambda frase: oido.append(frase) or iter(())
     list(v._genera(v._frases("Hecho, señor. El micro se silencia con **Ctrl+F6** o `F6`.")))
     assert " ".join(x.strip() for x in oido) == "Hecho, señor. El micro se silencia con control más efe seis o efe seis."
+
+
+@pytest.mark.parametrize("a,b", [
+    ("El 1 de enero", "El uno de enero"), ("quedan 1 o 2", "quedan uno o dos"), ("el 21 de marzo", "el veintiuno de marzo"),
+    ("1 noche y 1 mano", "una noche y una mano"), ("21 veces", "veintiuna veces"), ("1 mapa, 1 día y 200 temas", "un mapa, un día y doscientos temas"),
+    ("200 canciones y 500 imágenes", "doscientas canciones y quinientas imágenes"),
+    ("1.000.000 de euros", "un millón de euros"), ("192.168.1.10", "ciento noventa y dos punto ciento sesenta y ocho punto uno punto diez"),
+    ("192.168.100.200", "ciento noventa y dos punto ciento sesenta y ocho punto cien punto doscientos"),
+    ("El 2026-12-31", "El treinta y uno de diciembre de dos mil veintiséis"), ("del 5/1 al 7/1", "del cinco de enero al siete de enero"),
+    ("3/4", "tres cuartos"), ("la 2ª", "la segunda"), ("nº 3", "número tres"), ("1920x1080", "mil novecientos veinte por mil ochenta"),
+    ("2020-2024", "dos mil veinte a dos mil veinticuatro"), ("612345678", "seis uno dos tres cuatro cinco seis siete ocho")])
+def test_cifras_con_sentido(a, b):
+    assert cifras(a) == b
+
+
+@pytest.mark.parametrize("a,b", [
+    ("Está en mi_informe.pdf", "Está en mi informe.pdf"), ("Mira [la guía](https://a.b/c_d).", "Mira la guía."),
+    ("Ve a https://x.es/a_b?c=1, señor.", "Ve a un enlace, señor."), ("**Hecho** 👍🏽, señor ✅.", "Hecho , señor ."),
+    ("Hay dos:\n- Uno\n- Dos\n\nFin", "Hay dos:\nUno.\nDos.\nFin"), ("# Título", "Título"), ("Archivo → Guardar", "Archivo, Guardar")])
+def test_limpia_lo_que_no_se_lee(a, b):
+    from jarvis.voz import Voz
+    import re
+    assert re.sub(r"\n\s*", "\n", Voz.limpia(None, a)) == b

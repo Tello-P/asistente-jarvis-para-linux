@@ -25,6 +25,15 @@ UNIDADES = {"gb": "gigas", "gib": "gigas", "mb": "megas", "mib": "megas", "kb": 
 SINGULAR = {"cas": "ca", "gigas": "giga", "megas": "mega", "teras": "tera", "kilos": "kilo", "dólares": "dólar", "por ciento": "por ciento"}
 FEMENINO = {"libras", "horas"}
 MESES = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
+# Femeninas que no lo parecen y masculinas que acaban en «a».
+ELLAS = re.compile(r"(?:.*(?:ci[oó]n|si[oó]n|dad|tad|tud|umbre|ciones|siones|dades|tades|tudes|umbres)|(?:mano|foto|moto|radio|noche|clase|tarde|parte|llave|clave|calle|serie|base|nube"
+                   r"|frase|fase|fuente|web|api|torre|sede|especie|superficie|leche|gente|muerte|suerte|fiebre|nieve|nave)s?|vez|veces|im[aá]gen(?:es)?|[oó]rden(?:es)?|red(?:es)?|luz|luces|voz|voces"
+                   r"|se[ñn]al(?:es)?|ley(?:es)?|flor(?:es)?|tesis|dosis|crisis|razones|raz[oó]n|habitaci[oó]n)")
+ELLOS = re.compile(r"(?:d[ií]a|mapa|programa|problema|sistema|tema|idioma|planeta|clima|diagrama|esquema|poema|drama|teorema|fantasma|aroma|lema|dilema|s[ií]ntoma|panorama|telegrama"
+                   r"|pijama|tranv[ií]a|gorila|atleta|futbolista|cura|cometa|kilograma|emblema|estratega|euro)s?")
+# Tras ellas el número va suelto: «uno de enero», «uno o dos», y no «un de enero».
+SUELTAS = set("de del o u y e ni a al en con sin por para que se si es son está están no ya más menos la las el los sobre hasta desde entre como pero porque ha han va van fue era"
+              " cuando donde mientras aunque tras según".split())
 _N = r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?"
 _U = "|".join(sorted(map(re.escape, UNIDADES), key=len, reverse=True))
 # F1 a F12, solas o pegadas a otra tecla («Ctrl+F6»); no «f5.6» ni «F16».
@@ -32,6 +41,10 @@ _F = r"(?:F[ -]?|f)(1[0-2]|[1-9])(?![\w°º]|[.,]\d)"
 TECLA = re.compile(r"(?<![\w°º])" + _F)
 NOTA = re.compile(r"\s*\[\[\s*voz\s*:(.*?)\]\]\s*", re.S | re.I)
 APRENDIDO = DATOS / "pronunciacion.json"
+
+
+def femenina(p):
+    return bool(ELLAS.fullmatch(p) or re.search(r"as?$", p) and not ELLOS.fullmatch(p))
 
 
 def letra(n, fem=False, ante_nombre=False):
@@ -45,10 +58,11 @@ def letra(n, fem=False, ante_nombre=False):
 
 def numero(s, fem=False, ante_nombre=False):
     """«1.234,5», «4.20» o «0,05» en palabras."""
-    if re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d+)?", s):
+    miles = re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d+)?", s)
+    if miles:
         s = s.replace(".", "")
     ent, _, dec = s.replace(".", ",").partition(",")
-    if len(ent) > 9 or len(ent) > 1 and ent[0] == "0" and not dec:
+    if not miles and (len(ent) > 9 or len(ent) == 9 and ent[0] in "6789" and not dec) or len(ent) > 1 and ent[0] == "0" and not dec:
         return " ".join(letra(c) for c in ent)              # teléfonos, códigos
     if not dec:
         return letra(ent, fem, ante_nombre)
@@ -65,15 +79,45 @@ def _unidad(m):
 
 
 def _ante(m):
-    fem = bool(re.search(r"as?$", m[2])) and m[2] not in ("días", "día", "programas", "problemas", "sistemas", "temas", "a", "mapas", "la", "las")
-    return f"{numero(m[1], fem, True)} {m[2]}" if "," not in m[1] else f"{numero(m[1])} {m[2]}"
+    if "," in m[1] or m[2] in SUELTAS:
+        return f"{numero(m[1])} {m[2]}"
+    return f"{numero(m[1], femenina(m[2]), True)} {m[2]}"
+
+
+def _fecha(d, m, a=""):
+    return f"{letra(d)} de {MESES[int(m) - 1]}" + (f" de {letra(a)}" if a else "")
+
+
+def _version(m):
+    """«3.12.1» o una IP, por partes; «1.000.000» es un número."""
+    partes = m[0].split(".")
+    if len(partes[0]) < 4 and partes[0] != "0" and all(len(x) == 3 for x in partes[1:]) and (len(partes) == 3 or set(partes[1:]) == {"000"}):
+        return m[0]
+    return " punto ".join(letra(x) for x in partes)
+
+
+def _rango(m):
+    a, b = int(m[1]), int(m[2])
+    return f"{m[1]} a {m[2]}" if max(a, b) < 100 or a < b else m[0]
+
+
+FRACCION = {"1/2": "un medio", "1/3": "un tercio", "2/3": "dos tercios", "1/4": "un cuarto", "3/4": "tres cuartos"}
 
 
 def cifras(t):
-    t = re.sub(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", lambda m: f"{letra(m[1])} de {MESES[int(m[2]) - 1]} de {letra(m[3])}" if 1 <= int(m[2]) <= 12 else m[0], t)
+    t = re.sub(r"\b(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", r"\3/\2/\1", t)
+    t = re.sub(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", lambda m: _fecha(*m.groups()) if 1 <= int(m[2]) <= 12 else m[0], t)
+    t = re.sub(r"(?i)(?<=\b(?:el|al)\s)(\d{1,2})/(0?[1-9]|1[0-2])(?![\w/])", lambda m: _fecha(*m.groups()), t)
+    t = re.sub(r"(?i)(?<=\bdel\s)(\d{1,2})/(0?[1-9]|1[0-2])(?![\w/])", lambda m: _fecha(*m.groups()), t)
+    t = re.sub(r"(?<![\w/.,])\d/\d(?![\w/])", lambda m: FRACCION.get(m[0], m[0]), t)
     t = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)(?::\d\d)?(?:\s*h\b)?", lambda m: letra(m[1], True) + (f" y {letra(m[2])}" if m[2] not in ("00",) else " en punto"), t)
-    t = re.sub(r"\b\d+(?:\.\d+){2,}\b", lambda m: " punto ".join(letra(x) for x in m[0].split(".")), t)      # versiones, IP
-    t = re.sub(r"\b(\d{1,2})\s?[-–]\s?(\d{1,2})\b", r"\1 a \2", t)
+    t = re.sub(r"\bv(?=\d)", "versión ", t)
+    t = re.sub(r"\b\d+(?:\.\d+){2,}\b", _version, t)
+    t = re.sub(r"(?<![\w/-])(?<!\d[.,])(\d{1,4})\s?[-–]\s?(\d{1,4})(?![\w/-])", _rango, t)
+    t = re.sub(r"(?<![\w.,])(\d+)\s?[x×]\s?(?=\d)", r"\1 por ", t)        # 1920x1080
+    t = re.sub(r"(?i)\bn\.?[º°]\s?(?=\d)", "número ", t)
+    t = re.sub(r"\b([123])\.?ª", lambda m: ("primera", "segunda", "tercera")[int(m[1]) - 1], t)
+    t = re.sub(r"\b(\d+)\.?ª", r"\1", t)
     t = re.sub(r"(?<![\w.,])[-−](?=\d)", "menos ", t)
     t = re.sub(rf"\b({_N})\s?([KMGTkmgt]i?[Bb])/s\b", lambda m: f"{numero(m[1])} {UNIDADES[m[2].lower()]} por segundo", t)
     t = re.sub(rf"\b({_N})\s?km/h\b", lambda m: f"{numero(m[1])} kilómetros por hora", t)
@@ -128,6 +172,7 @@ class Pronuncia:
         t = re.sub(r"\b([\w.+-]+)@([\w-]+(?:\.[\w-]+)+)", lambda m: f"{m[1]} arroba {m[2]}".replace(".", " punto "), t)
         t = re.sub(r"(?<!\w)(?:~|/home/\w+)?/([\w.áéíóúñ/-]+)", lambda m: ", ".join(p for p in m[1].split("/") if p), t)
         t = re.sub(r"\b[\wáéíóúñ-]+\.(pdf|txt|png|jpg|docx?|xlsx?|zip|py|toml|mp3|mp4)\b", lambda m: m[0].replace(".", " punto ").replace("_", " "), t, flags=re.I)
+        t = re.sub(r"\bEE\. ?UU\.?", "Estados Unidos", t)
         t = cifras(t)
         dic = {**self.aprendidas, **self.fijas}
         t = re.sub(r"[\w][\w+-]*", lambda m: dic.get(m[0].lower(), m[0]), t)
